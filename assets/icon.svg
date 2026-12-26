@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="KolibriBT icon">
+  <rect x="0" y="0" width="512" height="512" fill="#0b0b0c"/>
+  <rect x="8" y="8" width="496" height="496" rx="112" fill="#0b0b0c" stroke="#ededed" stroke-opacity="0.12" stroke-width="4"/>
+  <rect x="40" y="40" width="432" height="432" rx="84" fill="#111113" stroke="#ededed" stroke-opacity="0.08" stroke-width="3"/>
+  <g transform="translate(86 84) scale(1.35)">
+    <g stroke="#4fb3a5" stroke-width="4" stroke-linecap="round">
+      <line x1="42" y1="138" x2="42" y2="180"/>
+      <line x1="74" y1="118" x2="74" y2="180"/>
+      <line x1="106" y1="98" x2="106" y2="180"/>
+    </g>
+    <g fill="#4fb3a5">
+      <rect x="35" y="146" width="14" height="24" rx="3"/>
+      <rect x="67" y="126" width="14" height="34" rx="3"/>
+      <rect x="99" y="106" width="14" height="44" rx="3"/>
+    </g>
+    <path d="M92 58 C68 58 52 74 52 96 C52 120 72 138 98 138 C112 138 124 132 132 122 C120 124 110 120 102 112 C120 108 134 96 140 78 C126 86 112 86 102 78 C110 70 116 62 118 52 C110 56 101 58 92 58 Z" fill="#ededed"/>
+    <path d="M102 82 C120 64 144 54 168 52 C156 70 138 86 114 94 C110 90 106 86 102 82 Z" fill="#4fb3a5"/>
+    <path d="M132 62 L184 40 L136 72 Z" fill="#ededed"/>
+    <path d="M52 108 L18 124 L52 126 Z" fill="#ededed"/>
+    <circle cx="118" cy="64" r="4.5" fill="#0b0b0c"/>
+  </g>
+  <text x="256" y="430" text-anchor="middle" fill="#ededed" font-family="Inter, 'DejaVu Sans', Arial, sans-serif" font-size="42" font-weight="600" letter-spacing="-1">KolibriBT</text>
+  <text x="256" y="462" text-anchor="middle" fill="#85858b" font-family="'DejaVu Sans Mono', monospace" font-size="16" letter-spacing="1.5">RUST BACKTESTING</text>
+</svg>

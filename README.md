@@ -1,5 +1,9 @@
 <div id="top">
 
+<div align="center">
+  <img src="assets/logo.svg" alt="KolibriBT logo" width="720">
+</div>
+
 # KolibriBT
 
 **A tiny, event-sparse, Rust-first backtesting engine for bars, tick/L2 orderflow and options.**
@@ -444,6 +448,7 @@ The suite contains 46 pytest tests covering API, parity/reference checks, rules,
 - Benchmarks: [`docs/benchmarks.md`](docs/benchmarks.md)
 - Changelog: [`CHANGELOG.md`](CHANGELOG.md)
 - Examples: [`examples/01_quickstart.py`](examples/01_quickstart.py) through [`examples/07_options.py`](examples/07_options.py)
+- Logo and icon: [`assets/logo.svg`](assets/logo.svg), [`assets/icon.svg`](assets/icon.svg) (PNG: [`assets/logo.png`](assets/logo.png), [`assets/icon.png`](assets/icon.png))
 
 ---
 
