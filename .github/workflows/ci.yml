@@ -24,7 +24,7 @@ jobs:
       - name: Install Python package
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[pandas]" pytest build
+          python -m pip install -e ".[pandas]" pyarrow pytest build
       - name: Rust tests
         run: cargo test --release --manifest-path rust/Cargo.toml
       - name: Python tests
