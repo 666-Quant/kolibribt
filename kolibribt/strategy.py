@@ -914,6 +914,7 @@ class Strategy:
                         size_mode_map.get(self.sizing_mode, 0), float(size_val_r),
                         order_map.get(otype_r, 0), float(off_r), int(ttl_r),
                         float(pfrac_r), float(tp2_r), bool(record_trades),
+                        blocks=ctx.get("blocks"),
                     )
                     trade_arrays = None
                     if record_trades:

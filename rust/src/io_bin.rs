@@ -12,6 +12,12 @@ impl BinTable {
         if self.n == 0 { self.n = vals.len(); }
         self.names.push(name.to_string()); self.types.push(0);
         let mut b = Vec::with_capacity(vals.len() * 8);
+        #[cfg(target_endian = "little")]
+        unsafe {
+            let bytes = std::slice::from_raw_parts(vals.as_ptr() as *const u8, vals.len() * 8);
+            b.extend_from_slice(bytes);
+        }
+        #[cfg(not(target_endian = "little"))]
         for v in vals { b.extend_from_slice(&v.to_le_bytes()); }
         self.data.push(b);
     }
@@ -19,6 +25,12 @@ impl BinTable {
         if self.n == 0 { self.n = vals.len(); }
         self.names.push(name.to_string()); self.types.push(1);
         let mut b = Vec::with_capacity(vals.len() * 8);
+        #[cfg(target_endian = "little")]
+        unsafe {
+            let bytes = std::slice::from_raw_parts(vals.as_ptr() as *const u8, vals.len() * 8);
+            b.extend_from_slice(bytes);
+        }
+        #[cfg(not(target_endian = "little"))]
         for v in vals { b.extend_from_slice(&v.to_le_bytes()); }
         self.data.push(b);
     }

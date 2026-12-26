@@ -71,42 +71,105 @@ pub fn rolling_std_core(x: &[f64], window: i64, ddof: i64, out: &mut [f64]) {
     let w = w as usize;
     let denom = (w as i64 - ddof) as f64;
     if denom <= 0.0 { return; }
-    for i in (w - 1)..n {
-        let mut s = 0.0;
-        let mut ok = true;
-        for k in (i + 1 - w)..=i {
-            let v = x[k];
-            if v.is_nan() { ok = false; break; }
-            s += v;
+
+    // Sliding Welford update (O(n)); periodically recomputed with a two-pass
+    // window to keep rounding error close to the direct reference.
+    let mut count = 0usize;
+    let mut nan_count = 0usize;
+    let mut mean = 0.0f64;
+    let mut m2 = 0.0f64;
+    let mut prev_had_nan = false;
+    let mut add = |v: f64, count: &mut usize, mean: &mut f64, m2: &mut f64| {
+        *count += 1;
+        let d = v - *mean;
+        *mean += d / (*count as f64);
+        *m2 += d * (v - *mean);
+    };
+    let mut remove = |v: f64, count: &mut usize, mean: &mut f64, m2: &mut f64| {
+        if *count <= 1 {
+            *count = 0;
+            *mean = 0.0;
+            *m2 = 0.0;
+            return;
         }
-        if !ok { continue; }
-        let mean = s / (w as f64);
-        let mut ss = 0.0;
-        for k in (i + 1 - w)..=i {
-            let d = x[k] - mean;
-            ss += d * d;
+        let old_mean = *mean;
+        *count -= 1;
+        let d = v - old_mean;
+        *mean = old_mean - d / (*count as f64);
+        *m2 -= d * (v - *mean);
+    };
+    for i in 0..n {
+        let v = x[i];
+        if v.is_nan() {
+            nan_count += 1;
+        } else {
+            add(v, &mut count, &mut mean, &mut m2);
         }
-        out[i] = (ss / denom).sqrt();
+        if i >= w {
+            let old = x[i - w];
+            if old.is_nan() {
+                nan_count -= 1;
+            } else {
+                remove(old, &mut count, &mut mean, &mut m2);
+            }
+        }
+        if i >= w - 1 {
+            if nan_count == 0 && count == w {
+                if prev_had_nan || (i & 511) == 511 {
+                    // Recompute the window exactly to reset any drift.
+                    let start = i + 1 - w;
+                    let mut s = 0.0;
+                    for k in start..=i { s += x[k]; }
+                    let mu = s / (w as f64);
+                    let mut ss = 0.0;
+                    for k in start..=i { let d = x[k] - mu; ss += d * d; }
+                    mean = mu;
+                    m2 = ss;
+                }
+                let var = (m2 / denom).max(0.0);
+                out[i] = var.sqrt();
+            }
+            prev_had_nan = nan_count > 0;
+        }
     }
 }
 
 pub fn rolling_minmax_core(x: &[f64], window: i64, is_max: bool, out: &mut [f64]) {
+    use std::collections::VecDeque;
     let n = x.len();
     for v in out.iter_mut() { *v = f64::NAN; }
     let w = window;
     if w < 1 || w as usize > n { return; }
     let w = w as usize;
-    for i in (w - 1)..n {
-        let mut m = x[i + 1 - w];
-        let mut ok = !m.is_nan();
-        for k in (i + 2 - w)..=i {
-            let v = x[k];
-            if v.is_nan() { ok = false; break; }
-            if (is_max && v > m) || (!is_max && v < m) {
-                m = v;
+    let mut dq: VecDeque<usize> = VecDeque::with_capacity(w + 1);
+    let mut nan_count = 0usize;
+    for i in 0..n {
+        let v = x[i];
+        if v.is_nan() {
+            nan_count += 1;
+        } else if is_max {
+            while let Some(&back) = dq.back() {
+                if x[back] <= v { dq.pop_back(); } else { break; }
+            }
+            dq.push_back(i);
+        } else {
+            while let Some(&back) = dq.back() {
+                if x[back] >= v { dq.pop_back(); } else { break; }
+            }
+            dq.push_back(i);
+        }
+        let start = if i + 1 >= w { i + 1 - w } else { 0 };
+        while let Some(&front) = dq.front() {
+            if front < start { dq.pop_front(); } else { break; }
+        }
+        if i >= w && x[i - w].is_nan() {
+            nan_count -= 1;
+        }
+        if i >= w - 1 && nan_count == 0 {
+            if let Some(&front) = dq.front() {
+                out[i] = x[front];
             }
         }
-        if ok { out[i] = m; }
     }
 }
 
@@ -151,17 +214,45 @@ pub fn wma_core(x: &[f64], period: i64, out: &mut [f64]) {
     if period < 1 || period as usize > n { return; }
     let p = period as usize;
     let denom = (p * (p + 1)) as f64 / 2.0;
-    for i in (p - 1)..n {
-        let mut s = 0.0;
-        let mut ok = true;
-        let mut w = 1.0;
-        for k in (i + 1 - p)..=i {
-            let v = x[k];
-            if v.is_nan() { ok = false; break; }
-            s += v * w;
-            w += 1.0;
+    let mut sum_win = 0.0f64;
+    let mut weighted = 0.0f64;
+    let mut nan_count = 0usize;
+    let mut prev_had_nan = false;
+    for i in 0..n {
+        let v = x[i];
+        let vv = if v.is_nan() { 0.0 } else { v };
+        if i < p {
+            weighted += ((i + 1) as f64) * vv;
+            sum_win += vv;
+        } else {
+            let old = x[i - p];
+            let oo = if old.is_nan() { 0.0 } else { old };
+            weighted = weighted - sum_win + (p as f64) * vv;
+            sum_win = sum_win - oo + vv;
         }
-        if ok { out[i] = s / denom; }
+        if v.is_nan() {
+            nan_count += 1;
+        }
+        if i >= p && x[i - p].is_nan() {
+            nan_count -= 1;
+        }
+        if i >= p - 1 {
+            if nan_count == 0 {
+                if prev_had_nan || (i & 511) == 511 {
+                    let start = i + 1 - p;
+                    let mut sw = 0.0;
+                    let mut ww = 0.0;
+                    for k in start..=i {
+                        sw += x[k];
+                        ww += x[k] * ((k + 1 - start) as f64);
+                    }
+                    sum_win = sw;
+                    weighted = ww;
+                }
+                out[i] = weighted / denom;
+            }
+            prev_had_nan = nan_count > 0;
+        }
     }
 }
 

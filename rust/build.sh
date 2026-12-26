@@ -2,6 +2,10 @@
 # Build the native KolibriBT core and place the shared library inside the package.
 set -euo pipefail
 cd "$(dirname "$0")"
+# Optional local speed-up: KOLIBRIBT_NATIVE=1 cargo build with -C target-cpu=native.
+if [ "${KOLIBRIBT_NATIVE:-0}" = "1" ]; then
+  export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=native"
+fi
 cargo build --release
 cargo build --release --bin kolibri_rs
 mkdir -p ../kolibribt/_native

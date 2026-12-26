@@ -414,15 +414,43 @@ unsafe fn s_i32<'a>(p: *const i32, n: usize) -> &'a [i32] {
     std::slice::from_raw_parts(p, n)
 }
 
+fn par_workers(n: usize) -> usize {
+    if n < 16384 {
+        1
+    } else {
+        std::thread::available_parallelism().map(|v| v.get()).unwrap_or(1).min(8)
+    }
+}
+
+fn parallel_chunks(n: usize, workers: usize) -> usize {
+    if workers <= 1 || n == 0 { n.max(1) } else { (n + workers - 1) / workers }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn kbt_bs_price(
     n: usize, s: *const f64, k: *const f64, t: *const f64, r: *const f64,
     vol: *const f64, div: *const f64, is_call: *const u8, out: *mut f64,
 ) {
     let (s, k, t, r, vol, div, ic, out) = (s_f64(s, n), s_f64(k, n), s_f64(t, n), s_f64(r, n), s_f64(vol, n), s_f64(div, n), std::slice::from_raw_parts(is_call, n), m_f64(out, n));
-    for i in 0..n {
-        out[i] = bs_price_one(s[i], k[i], t[i], r[i], vol[i], div[i], ic[i] != 0);
+    let workers = par_workers(n);
+    if workers <= 1 {
+        for i in 0..n {
+            out[i] = bs_price_one(s[i], k[i], t[i], r[i], vol[i], div[i], ic[i] != 0);
+        }
+        return;
     }
+    let chunk = parallel_chunks(n, workers);
+    std::thread::scope(|scope| {
+        for (ci, ochunk) in out.chunks_mut(chunk).enumerate() {
+            let start = ci * chunk;
+            scope.spawn(move || {
+                for j in 0..ochunk.len() {
+                    let i = start + j;
+                    ochunk[j] = bs_price_one(s[i], k[i], t[i], r[i], vol[i], div[i], ic[i] != 0);
+                }
+            });
+        }
+    });
 }
 
 #[no_mangle]
@@ -433,14 +461,45 @@ pub unsafe extern "C" fn kbt_bs_greeks(
 ) {
     let (s, k, t, r, vol, div, ic) = (s_f64(s, n), s_f64(k, n), s_f64(t, n), s_f64(r, n), s_f64(vol, n), s_f64(div, n), std::slice::from_raw_parts(is_call, n));
     let (delta, gamma, vega, theta, rho) = (m_f64(delta, n), m_f64(gamma, n), m_f64(vega, n), m_f64(theta, n), m_f64(rho, n));
-    for i in 0..n {
-        let g = bs_greeks_one(s[i], k[i], t[i], r[i], vol[i], div[i], ic[i] != 0);
-        delta[i] = g.delta;
-        gamma[i] = g.gamma;
-        vega[i] = g.vega;
-        theta[i] = g.theta;
-        rho[i] = g.rho;
+    let workers = par_workers(n);
+    if workers <= 1 {
+        for i in 0..n {
+            let g = bs_greeks_one(s[i], k[i], t[i], r[i], vol[i], div[i], ic[i] != 0);
+            delta[i] = g.delta;
+            gamma[i] = g.gamma;
+            vega[i] = g.vega;
+            theta[i] = g.theta;
+            rho[i] = g.rho;
+        }
+        return;
     }
+    let chunk = parallel_chunks(n, workers);
+    let (mut d_chunks, mut g_chunks, mut v_chunks, mut th_chunks, mut rh_chunks) = (
+        delta.chunks_mut(chunk), gamma.chunks_mut(chunk), vega.chunks_mut(chunk),
+        theta.chunks_mut(chunk), rho.chunks_mut(chunk),
+    );
+    std::thread::scope(|scope| {
+        for ci in 0..((n + chunk - 1) / chunk) {
+            let start = ci * chunk;
+            let dc = d_chunks.next().unwrap();
+            let gc = g_chunks.next().unwrap();
+            let vc = v_chunks.next().unwrap();
+            let thc = th_chunks.next().unwrap();
+            let rhc = rh_chunks.next().unwrap();
+            scope.spawn(move || {
+                let len = dc.len();
+                for j in 0..len {
+                    let i = start + j;
+                    let g = bs_greeks_one(s[i], k[i], t[i], r[i], vol[i], div[i], ic[i] != 0);
+                    dc[j] = g.delta;
+                    gc[j] = g.gamma;
+                    vc[j] = g.vega;
+                    thc[j] = g.theta;
+                    rhc[j] = g.rho;
+                }
+            });
+        }
+    });
 }
 
 #[no_mangle]
@@ -449,9 +508,25 @@ pub unsafe extern "C" fn kbt_implied_vol(
     r: *const f64, div: *const f64, is_call: *const u8, out: *mut f64,
 ) {
     let (price, s, k, t, r, div, ic, out) = (s_f64(price, n), s_f64(s, n), s_f64(k, n), s_f64(t, n), s_f64(r, n), s_f64(div, n), std::slice::from_raw_parts(is_call, n), m_f64(out, n));
-    for i in 0..n {
-        out[i] = implied_vol_one(price[i], s[i], k[i], t[i], r[i], div[i], ic[i] != 0);
+    let workers = par_workers(n);
+    if workers <= 1 {
+        for i in 0..n {
+            out[i] = implied_vol_one(price[i], s[i], k[i], t[i], r[i], div[i], ic[i] != 0);
+        }
+        return;
     }
+    let chunk = parallel_chunks(n, workers);
+    std::thread::scope(|scope| {
+        for (ci, ochunk) in out.chunks_mut(chunk).enumerate() {
+            let start = ci * chunk;
+            scope.spawn(move || {
+                for j in 0..ochunk.len() {
+                    let i = start + j;
+                    ochunk[j] = implied_vol_one(price[i], s[i], k[i], t[i], r[i], div[i], ic[i] != 0);
+                }
+            });
+        }
+    });
 }
 
 #[no_mangle]

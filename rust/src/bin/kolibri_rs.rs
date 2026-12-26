@@ -318,6 +318,7 @@ fn run_strategy_once(
             size_mode, get_f("size_value", get_f("contracts", 1.0)), order_mode,
             get_f("entry_offset_frac", 0.0047), spec.get("entry_ttl").and_then(|v| v.as_i64()).unwrap_or(1),
             get_f("partial_frac", 0.0), get_f("tp2_frac", 0.0), 1,
+            std::ptr::null(), std::ptr::null(), 0, 0,
             &mut out_de, &mut out_pnls, &mut out_te, &mut out_tx, &mut out_ep, &mut out_xp,
             &mut out_side, &mut out_reason, &mut nt, &mut dd, &mut dur, &mut cap,
             err.as_mut_ptr(), err.len(),

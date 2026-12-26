@@ -6,32 +6,89 @@ fn valid_price(p: f64) -> bool {
     p.is_finite() && p > 0.0
 }
 
-pub fn microprice_core(bid: &[f64], ask: &[f64], bsz: &[f64], asz: &[f64], out: &mut [f64]) {
-    for i in 0..bid.len() {
-        let bs = bsz[i];
-        let az = asz[i];
-        let denom = bs + az;
-        out[i] = if denom > 0.0 && denom.is_finite() {
-            (bid[i] * az + ask[i] * bs) / denom
-        } else {
-            0.5 * (bid[i] + ask[i])
-        };
+fn par_workers(n: usize) -> usize {
+    if n < 32768 {
+        1
+    } else {
+        std::thread::available_parallelism().map(|v| v.get()).unwrap_or(1).min(8)
     }
+}
+
+fn parallel_chunks(out_len: usize, workers: usize) -> usize {
+    if workers <= 1 || out_len == 0 { out_len.max(1) } else { (out_len + workers - 1) / workers }
+}
+
+pub fn microprice_core(bid: &[f64], ask: &[f64], bsz: &[f64], asz: &[f64], out: &mut [f64]) {
+    let workers = par_workers(bid.len());
+    if workers <= 1 {
+        for i in 0..bid.len() {
+            let bs = bsz[i];
+            let az = asz[i];
+            let denom = bs + az;
+            out[i] = if denom > 0.0 && denom.is_finite() {
+                (bid[i] * az + ask[i] * bs) / denom
+            } else {
+                0.5 * (bid[i] + ask[i])
+            };
+        }
+        return;
+    }
+    let chunk = parallel_chunks(out.len(), workers);
+    std::thread::scope(|scope| {
+        for (ci, ochunk) in out.chunks_mut(chunk).enumerate() {
+            let start = ci * chunk;
+            scope.spawn(move || {
+                for j in 0..ochunk.len() {
+                    let i = start + j;
+                    let bs = bsz[i];
+                    let az = asz[i];
+                    let denom = bs + az;
+                    ochunk[j] = if denom > 0.0 && denom.is_finite() {
+                        (bid[i] * az + ask[i] * bs) / denom
+                    } else {
+                        0.5 * (bid[i] + ask[i])
+                    };
+                }
+            });
+        }
+    });
 }
 
 pub fn imbalance_core(bs: &[f64], az: &[f64], out: &mut [f64]) {
-    for i in 0..bs.len() {
-        let denom = bs[i] + az[i];
-        out[i] = if denom > 0.0 && denom.is_finite() {
-            (bs[i] - az[i]) / denom
-        } else {
-            0.0
-        };
+    let workers = par_workers(bs.len());
+    if workers <= 1 {
+        for i in 0..bs.len() {
+            let denom = bs[i] + az[i];
+            out[i] = if denom > 0.0 && denom.is_finite() {
+                (bs[i] - az[i]) / denom
+            } else {
+                0.0
+            };
+        }
+        return;
     }
+    let chunk = parallel_chunks(out.len(), workers);
+    std::thread::scope(|scope| {
+        for (ci, ochunk) in out.chunks_mut(chunk).enumerate() {
+            let start = ci * chunk;
+            scope.spawn(move || {
+                for j in 0..ochunk.len() {
+                    let i = start + j;
+                    let denom = bs[i] + az[i];
+                    ochunk[j] = if denom > 0.0 && denom.is_finite() {
+                        (bs[i] - az[i]) / denom
+                    } else {
+                        0.0
+                    };
+                }
+            });
+        }
+    });
 }
 
 pub fn depth_imbalance_core(bid_sz: &[f64], ask_sz: &[f64], n: usize, levels: usize, out: &mut [f64]) {
-    for i in 0..n {
+    let workers = par_workers(n);
+    let compute = |i: usize| -> f64 {
         let mut bs = 0.0;
         let mut azs = 0.0;
         let row = i * levels;
@@ -46,8 +103,23 @@ pub fn depth_imbalance_core(bid_sz: &[f64], ask_sz: &[f64], n: usize, levels: us
             }
         }
         let denom = bs + azs;
-        out[i] = if denom > 0.0 { (bs - azs) / denom } else { 0.0 };
+        if denom > 0.0 { (bs - azs) / denom } else { 0.0 }
+    };
+    if workers <= 1 {
+        for i in 0..n { out[i] = compute(i); }
+        return;
     }
+    let chunk = parallel_chunks(n, workers);
+    std::thread::scope(|scope| {
+        for (ci, ochunk) in out.chunks_mut(chunk).enumerate() {
+            let start = ci * chunk;
+            scope.spawn(move || {
+                for j in 0..ochunk.len() {
+                    ochunk[j] = compute(start + j);
+                }
+            });
+        }
+    });
 }
 
 pub fn ofi_core(bid: &[f64], ask: &[f64], bsz: &[f64], asz: &[f64], out: &mut [f64]) {
@@ -55,28 +127,36 @@ pub fn ofi_core(bid: &[f64], ask: &[f64], bsz: &[f64], asz: &[f64], out: &mut [f
     if n == 0 {
         return;
     }
-    out[0] = 0.0;
-    for i in 1..n {
+    let compute = |i: usize| -> f64 {
+        if i == 0 { return 0.0; }
         let pb = bid[i - 1];
         let pa = ask[i - 1];
         let b = bid[i];
         let a = ask[i];
         let mut db = 0.0;
-        if b >= pb {
-            db += bsz[i];
-        }
-        if b <= pb {
-            db -= bsz[i - 1];
-        }
+        if b >= pb { db += bsz[i]; }
+        if b <= pb { db -= bsz[i - 1]; }
         let mut da = 0.0;
-        if a <= pa {
-            da += asz[i];
-        }
-        if a >= pa {
-            da -= asz[i - 1];
-        }
-        out[i] = db - da;
+        if a <= pa { da += asz[i]; }
+        if a >= pa { da -= asz[i - 1]; }
+        db - da
+    };
+    let workers = par_workers(n);
+    if workers <= 1 {
+        for i in 0..n { out[i] = compute(i); }
+        return;
     }
+    let chunk = parallel_chunks(n, workers);
+    std::thread::scope(|scope| {
+        for (ci, ochunk) in out.chunks_mut(chunk).enumerate() {
+            let start = ci * chunk;
+            scope.spawn(move || {
+                for j in 0..ochunk.len() {
+                    ochunk[j] = compute(start + j);
+                }
+            });
+        }
+    });
 }
 
 pub fn trade_delta_core(size: &[f64], side: &[f64], out: &mut [f64]) {
@@ -117,11 +197,27 @@ pub fn trade_flow_imbalance_core(size: &[f64], side: &[f64], window: usize, out:
         pt[i + 1] = pt[i] + total;
     }
     let w = window.max(1);
-    for i in 0..n {
+    let workers = par_workers(n);
+    let compute = |i: usize| -> f64 {
         let lo = if i + 1 >= w { i + 1 - w } else { 0 };
         let denom = pt[i + 1] - pt[lo];
-        out[i] = if denom > 0.0 { (ps[i + 1] - ps[lo]) / denom } else { 0.0 };
+        if denom > 0.0 { (ps[i + 1] - ps[lo]) / denom } else { 0.0 }
+    };
+    if workers <= 1 {
+        for i in 0..n { out[i] = compute(i); }
+        return;
     }
+    let chunk = parallel_chunks(n, workers);
+    std::thread::scope(|scope| {
+        for (ci, ochunk) in out.chunks_mut(chunk).enumerate() {
+            let start = ci * chunk;
+            scope.spawn(move || {
+                for j in 0..ochunk.len() {
+                    ochunk[j] = compute(start + j);
+                }
+            });
+        }
+    });
 }
 
 pub fn spread_ticks_core(bid: &[f64], ask: &[f64], tick_size: f64, out: &mut [f64]) {
@@ -131,9 +227,25 @@ pub fn spread_ticks_core(bid: &[f64], ask: &[f64], tick_size: f64, out: &mut [f6
         }
         return;
     }
-    for i in 0..bid.len() {
-        out[i] = (ask[i] - bid[i]) / tick_size;
+    let workers = par_workers(bid.len());
+    if workers <= 1 {
+        for i in 0..bid.len() {
+            out[i] = (ask[i] - bid[i]) / tick_size;
+        }
+        return;
     }
+    let chunk = parallel_chunks(out.len(), workers);
+    std::thread::scope(|scope| {
+        for (ci, ochunk) in out.chunks_mut(chunk).enumerate() {
+            let start = ci * chunk;
+            scope.spawn(move || {
+                for j in 0..ochunk.len() {
+                    let i = start + j;
+                    ochunk[j] = (ask[i] - bid[i]) / tick_size;
+                }
+            });
+        }
+    });
 }
 
 /// Depth-sweep VWAP for one snapshot; returns (vwap, filled).

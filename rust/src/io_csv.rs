@@ -18,30 +18,47 @@ fn parse_csv(path: &str) -> Result<Vec<u8>, String> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
     let headers = split_csv_line(lines.next().ok_or_else(|| "empty CSV file".to_string())?);
     let ncols = headers.len();
-    let mut cols: Vec<Vec<String>> = vec![Vec::new(); ncols];
+    let ts_flags: Vec<bool> = headers.iter().map(|h| is_ts_name(h)).collect();
+    let mut cols_f: Vec<Vec<f64>> = (0..ncols).map(|_| Vec::new()).collect();
+    let mut cols_i: Vec<Vec<i64>> = (0..ncols).map(|_| Vec::new()).collect();
+    let mut ok = vec![true; ncols];
+    let mut parts_buf: Vec<&str> = Vec::with_capacity(ncols);
+    let mut owned_parts: Vec<String> = Vec::new();
     for line in lines {
-        let parts = split_csv_line(line);
-        if parts.len() < ncols { continue; }
-        for c in 0..ncols { cols[c].push(parts[c].trim().to_string()); }
+        let quoted = line.contains('"');
+        if quoted {
+            owned_parts = split_csv_line(line);
+            if owned_parts.len() < ncols { continue; }
+        } else {
+            parts_buf.clear();
+            parts_buf.extend(line.split(','));
+            if parts_buf.len() < ncols { continue; }
+        }
+        for c in 0..ncols {
+            if !ok[c] { continue; }
+            let raw = if quoted { owned_parts[c].trim() } else { parts_buf[c].trim() };
+            if ts_flags[c] {
+                match raw.parse::<i64>() {
+                    Ok(x) => cols_i[c].push(x),
+                    Err(_) => ok[c] = false,
+                }
+            } else if raw.is_empty() || raw.eq_ignore_ascii_case("nan") {
+                cols_f[c].push(f64::NAN);
+            } else {
+                match raw.parse::<f64>() {
+                    Ok(x) => cols_f[c].push(x),
+                    Err(_) => ok[c] = false,
+                }
+            }
+        }
     }
     let mut tbl = BinTable::new();
     for (c, name) in headers.iter().enumerate() {
-        let vals = &cols[c];
-        if vals.is_empty() { continue; }
-        let ts = is_ts_name(name);
-        if ts {
-            let mut out = Vec::with_capacity(vals.len());
-            let mut ok = true;
-            for v in vals { match v.parse::<i64>() { Ok(x) => out.push(x), Err(_) => { ok = false; break; } } }
-            if ok { tbl.add_i64(name, &out); }
-        } else {
-            let mut out = Vec::with_capacity(vals.len());
-            let mut ok = true;
-            for v in vals {
-                if v.is_empty() || v.eq_ignore_ascii_case("nan") { out.push(f64::NAN); continue; }
-                match v.parse::<f64>() { Ok(x) => out.push(x), Err(_) => { ok = false; break; } }
-            }
-            if ok { tbl.add_f64(name, &out); }
+        if !ok[c] { continue; }
+        if ts_flags[c] {
+            if !cols_i[c].is_empty() { tbl.add_i64(name, &cols_i[c]); }
+        } else if !cols_f[c].is_empty() {
+            tbl.add_f64(name, &cols_f[c]);
         }
     }
     Ok(tbl.finish())

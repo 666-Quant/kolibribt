@@ -269,7 +269,7 @@ def _configure_strategy(lib: ctypes.CDLL) -> None:
     lib.kbt_strategy_run.argtypes = (
         [vp, sz] * 4 + [sz, sz, vp, vp, sz, vp, vp, vp, sz]
         + [f64] * 6 + [f64, f64, i64] + [ctypes.c_int32, f64, ctypes.c_int32, f64, i64]
-        + [f64, f64, ctypes.c_int32] + [vp] * 8 + [vp, vp, vp, vp, vp, sz]
+        + [f64, f64, ctypes.c_int32] + [vp, vp, sz, sz] + [vp] * 8 + [vp, vp, vp, vp, vp, sz]
     )
     lib.kbt_strategy_run.restype = ctypes.c_int
     lib.kbt_free_f64.argtypes = [vp, sz]; lib.kbt_free_f64.restype = None
@@ -301,7 +301,7 @@ def strategy_run(
     contracts, sl_stop, tp_stop, fee_frac, slip_frac, init_cash,
     trail_frac, be_trigger_frac, max_bars, sizing_mode, size_value,
     entry_order_type, entry_offset_frac, entry_ttl, partial_frac, tp2_frac,
-    record_trades,
+    record_trades, blocks=None,
 ):
     lib = load_library()
     if lib is None or not hasattr(lib, "kbt_strategy_run"):
@@ -324,6 +324,19 @@ def strategy_run(
     de = np.ascontiguousarray(np.asarray(day_end, dtype=np.int64).reshape(-1))
     nd = de.shape[0]
     rules_enc = [str(x or "").encode("utf-8") for x in rule_strings]
+    if blocks is not None:
+        hi, lo_blk, bs = blocks
+        hi_arr = np.ascontiguousarray(np.asarray(hi, dtype=np.float64))
+        lo_arr = np.ascontiguousarray(np.asarray(lo_blk, dtype=np.float64))
+        hi_ptr = int(hi_arr.ctypes.data) if hi_arr.size else 0
+        lo_ptr = int(lo_arr.ctypes.data) if lo_arr.size else 0
+        n_blocks = int(hi_arr.shape[0])
+        block_size = int(bs)
+    else:
+        hi_arr = lo_arr = None
+        hi_ptr = lo_ptr = 0
+        n_blocks = 0
+        block_size = 0
     outs = [ctypes.c_void_p() for _ in range(8)]
     nt = ctypes.c_int64(0); dd = ctypes.c_double(0.0); dur = ctypes.c_int64(0); cap = ctypes.c_size_t(0)
     err = ctypes.create_string_buffer(1024)
@@ -338,6 +351,7 @@ def strategy_run(
         float(trail_frac), float(be_trigger_frac), int(max_bars),
         int(sizing_mode), float(size_value), int(entry_order_type), float(entry_offset_frac), int(entry_ttl),
         float(partial_frac), float(tp2_frac), 1 if record_trades else 0,
+        hi_ptr, lo_ptr, n_blocks, block_size,
         *[ctypes.byref(x) for x in outs],
         ctypes.byref(nt), ctypes.byref(dd), ctypes.byref(dur), ctypes.byref(cap),
         err, len(err),

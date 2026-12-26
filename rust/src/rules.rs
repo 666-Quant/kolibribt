@@ -2,8 +2,11 @@
 //! Mirrors `kolibribt/rules.py` / the generated legacy Python expressions.
 
 use crate::indicators as ind;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::CStr;
 use std::os::raw::c_char;
+use std::rc::Rc;
 
 #[derive(Clone, Debug)]
 enum Tok {
@@ -607,6 +610,36 @@ fn parse_with(expr: &str, columns: &[String], params: &[String]) -> Result<(Expr
     Ok((ast, p.used_cols, p.used_params, flags))
 }
 
+struct CachedRule {
+    ast: Expr,
+    used_cols: Vec<usize>,
+    used_params: Vec<usize>,
+    flags: i32,
+}
+
+type RuleKey = (String, Vec<String>, Vec<String>);
+
+thread_local! {
+    static RULE_CACHE: RefCell<HashMap<RuleKey, Rc<CachedRule>>> = RefCell::new(HashMap::new());
+}
+
+fn parse_cached(expr: &str, columns: &[String], params: &[String]) -> Result<Rc<CachedRule>, String> {
+    let key: RuleKey = (expr.to_string(), columns.to_vec(), params.to_vec());
+    if let Some(hit) = RULE_CACHE.with(|cache| cache.borrow().get(&key).cloned()) {
+        return Ok(hit);
+    }
+    let (ast, used_cols, used_params, flags) = parse_with(expr, columns, params)?;
+    let compiled = Rc::new(CachedRule { ast, used_cols, used_params, flags });
+    RULE_CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if map.len() >= 512 {
+            map.clear();
+        }
+        map.insert(key, compiled.clone());
+    });
+    Ok(compiled)
+}
+
 pub fn eval_rule_mask(
     expr: &str,
     columns: &[String],
@@ -615,14 +648,40 @@ pub fn eval_rule_mask(
     param_vals: &[f64],
     n: usize,
 ) -> Result<Vec<u8>, String> {
-    let (ast, _, _, _) = parse_with(expr, columns, params)?;
+    let compiled = parse_cached(expr, columns, params)?;
     let env = Eval { n, cols: col_data.to_vec(), params: param_vals };
-    let val = eval_expr(&ast, &env)?;
+    let val = eval_expr(&compiled.ast, &env)?;
     match val {
         Val::Scalar(_) => Err("rule expression must produce a bar-aligned array".into()),
         Val::Arr(a) => {
             if a.len() != n { return Err("rule output length mismatch".into()); }
             Ok(a.into_iter().map(|v| if v.is_nan() { 0 } else { (v != 0.0) as u8 }).collect())
+        }
+    }
+}
+
+pub fn eval_rule_bits(
+    expr: &str,
+    columns: &[String],
+    col_data: &[&[f64]],
+    params: &[String],
+    param_vals: &[f64],
+    n: usize,
+) -> Result<Vec<u64>, String> {
+    let compiled = parse_cached(expr, columns, params)?;
+    let env = Eval { n, cols: col_data.to_vec(), params: param_vals };
+    let val = eval_expr(&compiled.ast, &env)?;
+    match val {
+        Val::Scalar(_) => Err("rule expression must produce a bar-aligned array".into()),
+        Val::Arr(a) => {
+            if a.len() != n { return Err("rule output length mismatch".into()); }
+            let mut words = vec![0u64; (n + 63) / 64];
+            for (i, v) in a.iter().enumerate() {
+                if !v.is_nan() && *v != 0.0 {
+                    words[i >> 6] |= 1u64 << (i & 63);
+                }
+            }
+            Ok(words)
         }
     }
 }
@@ -662,13 +721,15 @@ pub unsafe extern "C" fn kbt_rule_info(
     for p in names_p {
         match cstr(*p) { Ok(s) => params.push(s), Err(e) => { set_err(err, err_cap, &e); return 1; } }
     }
-    match parse_with(expr_s, &cols, &params) {
-        Ok((_, uc, up, flags)) => {
+    match parse_cached(expr_s, &cols, &params) {
+        Ok(compiled) => {
+            let uc = &compiled.used_cols;
+            let up = &compiled.used_params;
             for (i, v) in uc.iter().enumerate() { *out_col_idx.add(i) = *v as i32; }
             for (i, v) in up.iter().enumerate() { *out_param_idx.add(i) = *v as i32; }
             *out_ncols = uc.len() as i32;
             *out_nparams = up.len() as i32;
-            *out_flags = flags;
+            *out_flags = compiled.flags;
             0
         }
         Err(e) => { set_err(err, err_cap, &e); 1 }
@@ -702,12 +763,12 @@ pub unsafe extern "C" fn kbt_rule_eval(
         match cstr(*p) { Ok(s) => params_names.push(s), Err(e) => { set_err(err, err_cap, &e); return 1; } }
     }
     let params = if n_params > 0 { std::slice::from_raw_parts(param_vals, n_params).to_vec() } else { Vec::new() };
-    let ast = match parse_with(expr_s, &cols_names, &params_names) {
-        Ok((a, _, _, _)) => a,
+    let compiled = match parse_cached(expr_s, &cols_names, &params_names) {
+        Ok(c) => c,
         Err(e) => { set_err(err, err_cap, &e); return 1; }
     };
     let env = Eval { n, cols: col_arrays, params: &params };
-    let val = match eval_expr(&ast, &env) {
+    let val = match eval_expr(&compiled.ast, &env) {
         Ok(v) => v,
         Err(e) => { set_err(err, err_cap, &e); return 1; }
     };

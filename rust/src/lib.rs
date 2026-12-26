@@ -247,18 +247,19 @@ pub fn simulate_fast_bits(
             };
 
             // quiet bars [j, q_end): mark-to-market only
-            while j < q_end {
-                let cj = close[j];
-                if pos > 0 {
+            if pos > 0 {
+                while j < q_end {
+                    let cj = close[j];
+                    let eq = cash + contracts * (cj - entry) - entry_fee;
                     if cj >= peak_px {
-                        peak_eq = cash + contracts * (cj - entry) - entry_fee;
+                        peak_eq = eq;
                         peak_px = cj;
                         peak_bar = j as i64;
                         trough_px = f64::INFINITY;
                     } else {
                         if cj < trough_px {
                             trough_px = cj;
-                            let dd = (cash + contracts * (cj - entry) - entry_fee) / peak_eq - 1.0;
+                            let dd = eq / peak_eq - 1.0;
                             if dd < -max_dd_pct / 100.0 {
                                 max_dd_pct = -dd * 100.0;
                             }
@@ -267,19 +268,30 @@ pub fn simulate_fast_bits(
                         if dur > max_dur {
                             max_dur = dur;
                         }
-                        last_sample_eq = cash + contracts * (cj - entry) - entry_fee;
+                        last_sample_eq = eq;
                         had_sample = true;
                     }
-                } else {
+                    if j as i64 == next_de {
+                        last_eq = eq;
+                        day_eq[day_k] = last_eq;
+                        day_k += 1;
+                        next_de = if day_k < nd { day_end[day_k] } else { n as i64 };
+                    }
+                    j += 1;
+                }
+            } else {
+                while j < q_end {
+                    let cj = close[j];
+                    let eq = cash + contracts * (entry - cj) - entry_fee;
                     if cj <= peak_px {
-                        peak_eq = cash + contracts * (entry - cj) - entry_fee;
+                        peak_eq = eq;
                         peak_px = cj;
                         peak_bar = j as i64;
                         trough_px = f64::NEG_INFINITY;
                     } else {
                         if cj > trough_px {
                             trough_px = cj;
-                            let dd = (cash + contracts * (entry - cj) - entry_fee) / peak_eq - 1.0;
+                            let dd = eq / peak_eq - 1.0;
                             if dd < -max_dd_pct / 100.0 {
                                 max_dd_pct = -dd * 100.0;
                             }
@@ -288,21 +300,17 @@ pub fn simulate_fast_bits(
                         if dur > max_dur {
                             max_dur = dur;
                         }
-                        last_sample_eq = cash + contracts * (entry - cj) - entry_fee;
+                        last_sample_eq = eq;
                         had_sample = true;
                     }
+                    if j as i64 == next_de {
+                        last_eq = eq;
+                        day_eq[day_k] = last_eq;
+                        day_k += 1;
+                        next_de = if day_k < nd { day_end[day_k] } else { n as i64 };
+                    }
+                    j += 1;
                 }
-                if j as i64 == next_de && day_k < nd {
-                    last_eq = if pos > 0 {
-                        cash + contracts * (cj - entry) - entry_fee
-                    } else {
-                        cash + contracts * (entry - cj) - entry_fee
-                    };
-                    day_eq[day_k] = last_eq;
-                    day_k += 1;
-                    next_de = if day_k < nd { day_end[day_k] } else { n as i64 };
-                }
-                j += 1;
             }
 
             if j >= n {
@@ -900,6 +908,159 @@ unsafe fn scan_feature(feat: FeatureRef, thr: f64, lo: &mut [u64], so: &mut [u64
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn scan_f32_avx2_slice(f: &[f32], thr: f32, lo: &mut [u64], so: &mut [u64]) {
+    use std::arch::x86_64::*;
+    let n = f.len();
+    let vthr = _mm256_set1_ps(thr);
+    let vneg = _mm256_set1_ps(-thr);
+    for w in 0..lo.len() {
+        let base = w * 64;
+        let mut lw: u64 = 0;
+        let mut sw: u64 = 0;
+        if base + 64 <= n {
+            for c in 0..8usize {
+                let v = _mm256_loadu_ps(f.as_ptr().add(base + c * 8));
+                let gt = _mm256_cmp_ps::<_CMP_GT_OQ>(v, vthr);
+                let lt = _mm256_cmp_ps::<_CMP_LT_OQ>(v, vneg);
+                let gm = _mm256_movemask_ps(gt) as u32;
+                let lm = _mm256_movemask_ps(lt) as u32;
+                let lo_bits = gm & !lm;
+                let so_bits = lm & !gm;
+                lw |= (lo_bits as u64) << (c * 8);
+                sw |= (so_bits as u64) << (c * 8);
+            }
+        } else {
+            for i in base..base + 64 {
+                if i < n {
+                    let v = f[i];
+                    let g = v > thr;
+                    let l = v < -thr;
+                    if g && !l {
+                        lw |= 1u64 << (i - base);
+                    } else if l && !g {
+                        sw |= 1u64 << (i - base);
+                    }
+                }
+            }
+        }
+        lo[w] = lw;
+        so[w] = sw;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn scan_f64_avx2_slice(f: &[f64], thr: f64, lo: &mut [u64], so: &mut [u64]) {
+    use std::arch::x86_64::*;
+    let n = f.len();
+    let vthr = _mm256_set1_pd(thr);
+    let vneg = _mm256_set1_pd(-thr);
+    for w in 0..lo.len() {
+        let base = w * 64;
+        let mut lw: u64 = 0;
+        let mut sw: u64 = 0;
+        if base + 64 <= n {
+            for c in 0..16usize {
+                let v = _mm256_loadu_pd(f.as_ptr().add(base + c * 4));
+                let gt = _mm256_cmp_pd::<_CMP_GT_OQ>(v, vthr);
+                let lt = _mm256_cmp_pd::<_CMP_LT_OQ>(v, vneg);
+                let gm = _mm256_movemask_pd(gt) as u32;
+                let lm = _mm256_movemask_pd(lt) as u32;
+                let lo_bits = gm & !lm;
+                let so_bits = lm & !gm;
+                lw |= (lo_bits as u64) << (c * 4);
+                sw |= (so_bits as u64) << (c * 4);
+            }
+        } else {
+            for i in base..base + 64 {
+                if i < n {
+                    let v = f[i];
+                    let g = v > thr;
+                    let l = v < -thr;
+                    if g && !l {
+                        lw |= 1u64 << (i - base);
+                    } else if l && !g {
+                        sw |= 1u64 << (i - base);
+                    }
+                }
+            }
+        }
+        lo[w] = lw;
+        so[w] = sw;
+    }
+}
+
+/// Cache-blocked scan of several thresholds over the same feature slice.
+/// Produces exactly the same bitsets as calling `scan_feature` per threshold.
+const SCAN_CHUNK: usize = 32768;
+
+unsafe fn scan_feature_tile(
+    feat: FeatureRef,
+    thrs: &[f64],
+    lo_all: &mut [u64],
+    so_all: &mut [u64],
+    n_words: usize,
+) {
+    let tile = thrs.len();
+    let n = match feat {
+        FeatureRef::F32(f) => f.len(),
+        FeatureRef::F64(f) => f.len(),
+    };
+    if n == 0 {
+        for w in lo_all.iter_mut().take(tile * n_words) {
+            *w = 0;
+        }
+        for w in so_all.iter_mut().take(tile * n_words) {
+            *w = 0;
+        }
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if avx2_available() {
+        match feat {
+            FeatureRef::F32(f) => {
+                let mut start = 0usize;
+                while start < n {
+                    let end = (start + SCAN_CHUNK).min(n);
+                    let w0 = start >> 6;
+                    let w1 = (end + 63) >> 6;
+                    let chunk = &f[start..end];
+                    for t in 0..tile {
+                        let lo = &mut lo_all[t * n_words + w0..t * n_words + w1];
+                        let so = &mut so_all[t * n_words + w0..t * n_words + w1];
+                        scan_f32_avx2_slice(chunk, thrs[t] as f32, lo, so);
+                    }
+                    start = end;
+                }
+                return;
+            }
+            FeatureRef::F64(f) => {
+                let mut start = 0usize;
+                while start < n {
+                    let end = (start + SCAN_CHUNK).min(n);
+                    let w0 = start >> 6;
+                    let w1 = (end + 63) >> 6;
+                    let chunk = &f[start..end];
+                    for t in 0..tile {
+                        let lo = &mut lo_all[t * n_words + w0..t * n_words + w1];
+                        let so = &mut so_all[t * n_words + w0..t * n_words + w1];
+                        scan_f64_avx2_slice(chunk, thrs[t], lo, so);
+                    }
+                    start = end;
+                }
+                return;
+            }
+        }
+    }
+    for t in 0..tile {
+        let lo = &mut lo_all[t * n_words..(t + 1) * n_words];
+        let so = &mut so_all[t * n_words..(t + 1) * n_words];
+        scan_feature(feat, thrs[t], lo, so);
+    }
+}
+
 pub struct SweepItem {
     pub day_eq: Vec<f64>,
     pub pnls: Vec<f64>,
@@ -941,32 +1102,51 @@ unsafe fn sweep_create_inner(
     let results: Vec<std::sync::Mutex<Option<SweepItem>>> =
         (0..m).map(|_| std::sync::Mutex::new(None)).collect();
     let next = AtomicUsize::new(0);
+    const SWEEP_TILE: usize = 8;
     std::thread::scope(|scope| {
         for _ in 0..w {
             scope.spawn(|| {
-                let mut lo = vec![0u64; n_words];
-                let mut so = vec![0u64; n_words];
-                let mut pn_buf = vec![0.0f64; n + 2];
+                let mut lo_tile = vec![0u64; SWEEP_TILE * n_words];
+                let mut so_tile = vec![0u64; SWEEP_TILE * n_words];
+                let mut pn_buf: Vec<f64> = Vec::with_capacity(1024);
                 let mut deq = vec![0.0f64; nd];
                 loop {
-                    let k = next.fetch_add(1, Ordering::Relaxed);
-                    if k >= m {
+                    let k0 = next.fetch_add(SWEEP_TILE, Ordering::Relaxed);
+                    if k0 >= m {
                         break;
                     }
-                    scan_feature(feat, thrs[k], &mut lo, &mut so);
-                    let r = simulate_fast_bits(
-                        open, high, low, close, &lo, &so, xl_bits, xs_bits, day_end,
-                        hi_max, lo_min, block_size, contracts, sls[k], tps[k],
-                        fee_frac, slip_frac, init_cash, &mut deq, &mut pn_buf,
+                    let tlen = SWEEP_TILE.min(m - k0);
+                    scan_feature_tile(
+                        feat,
+                        &thrs[k0..k0 + tlen],
+                        &mut lo_tile,
+                        &mut so_tile,
+                        n_words,
                     );
-                    let item = SweepItem {
-                        day_eq: deq[..nd].to_vec(),
-                        pnls: pn_buf[..r.n_trades].to_vec(),
-                        n_trades: r.n_trades,
-                        dd: r.max_dd_pct,
-                        dur: r.max_dur,
-                    };
-                    *results[k].lock().unwrap() = Some(item);
+                    for t in 0..tlen {
+                        let k = k0 + t;
+                        let lo = &lo_tile[t * n_words..(t + 1) * n_words];
+                        let so = &so_tile[t * n_words..(t + 1) * n_words];
+                        let entries = lo.iter().map(|x| x.count_ones() as usize).sum::<usize>()
+                            + so.iter().map(|x| x.count_ones() as usize).sum::<usize>();
+                        let cap = entries + 2;
+                        if pn_buf.len() < cap {
+                            pn_buf.resize(cap, 0.0);
+                        }
+                        let r = simulate_fast_bits(
+                            open, high, low, close, lo, so, xl_bits, xs_bits, day_end,
+                            hi_max, lo_min, block_size, contracts, sls[k], tps[k],
+                            fee_frac, slip_frac, init_cash, &mut deq, &mut pn_buf[..cap],
+                        );
+                        let item = SweepItem {
+                            day_eq: deq[..nd].to_vec(),
+                            pnls: pn_buf[..r.n_trades].to_vec(),
+                            n_trades: r.n_trades,
+                            dd: r.max_dd_pct,
+                            dur: r.max_dur,
+                        };
+                        *results[k].lock().unwrap() = Some(item);
+                    }
                 }
             });
         }
@@ -1159,6 +1339,7 @@ pub fn simulate_advanced_core(
     partial_frac: f64,
     tp2_frac: f64,
     record_trades: bool,
+    precomputed_blocks: Option<(&[f64], &[f64], usize)>,
     day_eq: &mut [f64],
     pnls: &mut [f64],
     tr_entry: &mut [i64],
@@ -1195,10 +1376,19 @@ pub fn simulate_advanced_core(
     let mut last_sample_eq = init_cash;
 
     let fast_mode = trail_frac <= 0.0 && be_trigger_frac <= 0.0;
-    let (adv_hi_max, adv_lo_min) = if fast_mode {
-        block_summary_adv(high, low, 128)
+    let owned_blocks: Option<(Vec<f64>, Vec<f64>)> = if fast_mode && precomputed_blocks.is_none() {
+        Some(block_summary_adv(high, low, 128))
     } else {
-        (Vec::new(), Vec::new())
+        None
+    };
+    let (adv_hi_max, adv_lo_min, adv_block_size): (&[f64], &[f64], usize) = if !fast_mode {
+        (&[], &[], 128)
+    } else if let Some((hi, lo, bs)) = precomputed_blocks {
+        (hi, lo, bs.max(1))
+    } else if let Some((hi, lo)) = owned_blocks.as_ref() {
+        (hi.as_slice(), lo.as_slice(), 128)
+    } else {
+        (&[], &[], 128)
     };
 
     let mut finished = false;
@@ -1403,7 +1593,7 @@ pub fn simulate_advanced_core(
                 let barr_bar = if j > limit {
                     limit + 1
                 } else {
-                    next_barrier(high, low, &adv_hi_max, &adv_lo_min, 128, j, limit, pos, stop, tp)
+                    next_barrier(high, low, adv_hi_max, adv_lo_min, adv_block_size, j, limit, pos, stop, tp)
                 };
                 let mut q_end = barr_bar;
                 if sig_bar < q_end {
@@ -2135,6 +2325,7 @@ pub unsafe extern "C" fn kbt_simulate_advanced(
         trail_frac, be_trigger_frac, max_bars, sizing_mode, size_value,
         entry_order_type, entry_offset_frac, entry_ttl, partial_frac, tp2_frac,
         record_trades != 0,
+        None,
         slice_mut_f64(out_day_eq, nd), slice_mut_f64(out_pnls, cap),
         std::slice::from_raw_parts_mut(out_entry, cap),
         std::slice::from_raw_parts_mut(out_exit, cap),

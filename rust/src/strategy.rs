@@ -15,12 +15,6 @@ unsafe fn set_err(buf: *mut u8, cap: usize, msg: &str) {
     std::ptr::copy_nonoverlapping(msg.as_bytes().as_ptr(), buf, m);
     *buf.add(m) = 0;
 }
-fn pack_bits(mask: &[u8]) -> Vec<u64> {
-    let n = mask.len();
-    let mut out = vec![0u64; (n + 63) / 64];
-    for i in 0..n { if mask[i] != 0 { out[i >> 6] |= 1u64 << (i & 63); } }
-    out
-}
 fn leak_vec<T>(mut v: Vec<T>) -> *mut T { let p = v.as_mut_ptr(); std::mem::forget(v); p }
 
 #[allow(clippy::too_many_arguments)]
@@ -38,6 +32,7 @@ pub unsafe extern "C" fn kbt_strategy_run(
     trail_frac: f64, be_trigger_frac: f64, max_bars: i64,
     sizing_mode: i32, size_value: f64, entry_order_type: i32, entry_offset_frac: f64, entry_ttl: i64,
     partial_frac: f64, tp2_frac: f64, record_trades: i32,
+    hi_max: *const f64, lo_min: *const f64, n_blocks: usize, block_size: usize,
     out_day_eq: *mut *mut f64, out_pnls: *mut *mut f64,
     out_entry_idx: *mut *mut i64, out_exit_idx: *mut *mut i64,
     out_epx: *mut *mut f64, out_xpx: *mut *mut f64,
@@ -68,25 +63,27 @@ pub unsafe extern "C" fn kbt_strategy_run(
         match cstr(*p) { Ok(s) => pnames.push(s), Err(e) => { set_err(err, err_cap, &e); return 1; } }
     }
     let pvals: Vec<f64> = if n_params > 0 { slice::from_raw_parts(param_vals, n_params).to_vec() } else { Vec::new() };
-    let mut masks: Vec<Vec<u8>> = Vec::new();
+    let n_words = (n + 63) / 64;
+    let mut rule_bits: Vec<Vec<u64>> = Vec::with_capacity(4);
     for expr in &exprs {
         if expr.is_empty() {
-            masks.push(vec![0u8; n]);
+            rule_bits.push(vec![0u64; n_words]);
         } else {
-            match rules::eval_rule_mask(expr, &cols_names, &col_arrays, &pnames, &pvals, n) {
-                Ok(m) => masks.push(m),
+            match rules::eval_rule_bits(expr, &cols_names, &col_arrays, &pnames, &pvals, n) {
+                Ok(b) => rule_bits.push(b),
                 Err(e) => { set_err(err, err_cap, &e); return 1; }
             }
         }
     }
-    let le = &masks[0]; let lx = &masks[1]; let se = &masks[2]; let sx = &masks[3];
-    let mut e_long = vec![0u8; n]; let mut e_short = vec![0u8; n];
-    for i in 0..n {
-        e_long[i] = (le[i] != 0 && se[i] == 0) as u8;
-        e_short[i] = (se[i] != 0 && le[i] == 0) as u8;
+    let le = &rule_bits[0]; let lx = &rule_bits[1]; let se = &rule_bits[2]; let sx = &rule_bits[3];
+    let mut lb = vec![0u64; n_words];
+    let mut sb = vec![0u64; n_words];
+    for w in 0..n_words {
+        lb[w] = le[w] & !se[w];
+        sb[w] = se[w] & !le[w];
     }
-    let lb = pack_bits(&e_long); let sb = pack_bits(&e_short);
-    let xlb = pack_bits(lx); let xsb = pack_bits(sx);
+    let xlb = lx.clone();
+    let xsb = sx.clone();
     let de = if nd > 0 { slice::from_raw_parts(day_end, nd) } else { &[] };
     let entries: usize = lb.iter().map(|w| w.count_ones() as usize).sum::<usize>()
         + sb.iter().map(|w| w.count_ones() as usize).sum::<usize>();
@@ -96,11 +93,21 @@ pub unsafe extern "C" fn kbt_strategy_run(
     let mut te = vec![0i64; cap]; let mut tx = vec![0i64; cap];
     let mut ep = vec![0.0f64; cap]; let mut xp = vec![0.0f64; cap];
     let mut side = vec![0i32; cap]; let mut reason = vec![0i32; cap];
+    let precomputed = if hi_max.is_null() || lo_min.is_null() || n_blocks == 0 {
+        None
+    } else {
+        Some((
+            slice::from_raw_parts(hi_max, n_blocks),
+            slice::from_raw_parts(lo_min, n_blocks),
+            block_size,
+        ))
+    };
     let r = simulate_advanced_core(
         col_arrays[0], col_arrays[1], col_arrays[2], col_arrays[3],
         &lb, &sb, &xlb, &xsb, de, contracts, sl_stop, tp_stop, fee_frac, slip_frac, init_cash,
         trail_frac, be_trigger_frac, max_bars, sizing_mode, size_value, entry_order_type,
         entry_offset_frac, entry_ttl, partial_frac, tp2_frac, record_trades != 0,
+        precomputed,
         &mut day_eq, &mut pnls, &mut te, &mut tx, &mut ep, &mut xp, &mut side, &mut reason,
     );
     *out_day_eq = leak_vec(day_eq);
