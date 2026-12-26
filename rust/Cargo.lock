@@ -318,7 +318,7 @@ dependencies = [
 
 [[package]]
 name = "kolibribt_core"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "arrow-array",
  "arrow-ipc",

@@ -1,8 +1,14 @@
 name: CI
+
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -10,8 +16,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest, macos-15]
         python-version: ["3.10", "3.11", "3.12", "3.13"]
+        exclude:
+          - os: macos-15
+            python-version: "3.10"
+          - os: macos-15
+            python-version: "3.11"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -31,3 +42,27 @@ jobs:
         run: python -m pytest tests -q --no-header
       - name: Build wheel and source distribution
         run: python -m build
+
+  wheel-smoke:
+    name: Wheel smoke test (clean venv)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build native Rust core
+        run: bash rust/build.sh
+      - name: Build wheel
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --wheel
+      - name: Install and smoke-test wheel in clean venv
+        run: |
+          python -m venv .venv-smoke
+          source .venv-smoke/bin/activate
+          python -m pip install --upgrade pip
+          python -m pip install dist/*.whl
+          cd "$RUNNER_TEMP"
+          python -c "import numpy as np, kolibribt as kbt; from kolibribt import _rust; assert _rust.available() and _rust.backend() == 'rust'; l, s = kbt.scan_symmetric(np.array([-1.0, 1.0], dtype=np.float32), 0.5); assert list(l) == [1] and list(s) == [0]; print('kolibribt', kbt.__version__, 'native core OK')"

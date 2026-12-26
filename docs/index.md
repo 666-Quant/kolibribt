@@ -4,6 +4,14 @@ Fast, event-sparse backtesting engine with a Nautilus-like execution model for
 **bars, tick/L2 orderflow and options**. Built for sweeping thousands of
 parameter sets over millions of one-second bars in seconds.
 
+## Install
+
+```bash
+pip install kolibribt
+```
+
+Optional extras: `pip install "kolibribt[pandas]"` or `pip install "kolibribt[plot]"`.
+
 **Highlights**
 
 - **full Rust compute core** for bars, tick/L2 orderflow and options (same

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.13.1
+- Performance: cache-blocked parameter sweeps, precomputed advanced blocks,
+  cached rule bitsets, O(n) rolling indicators, faster CSV/Parquet/binary IO
+  and parallel tick/options kernels (parity preserved).
+- CI/release: wheel smoke tests in Linux/Windows/macOS jobs and a dedicated
+  clean-venv wheel test; macOS matrix constrained to available runner images;
+  automated GitHub Release assets alongside PyPI Trusted Publishing.
+- Added a version-sync test across `pyproject.toml`, package `__version__`,
+  `rust/Cargo.toml`, `rust/Cargo.lock` and `CHANGELOG.md`.
+- Documentation: rebuilt gh-pages site, current benchmark tables, PyPI install
+  instructions, release/CI badges and project URLs for the 666-Quant account.
+
 ## 0.13.0
 - **Legacy JIT/Python backend removed**; the native Rust core is the only
   execution engine for bars, tick/L2 orderflow, indicators, rules, metrics,

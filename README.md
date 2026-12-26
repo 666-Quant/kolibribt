@@ -15,10 +15,11 @@ Built to sweep **10,000 parameter sets over 4,000,000 one-second bars** with a n
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Rust](https://img.shields.io/badge/Rust-2021-000000?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![NumPy](https://img.shields.io/badge/NumPy-1.26%2B-013243?style=flat-square&logo=numpy&logoColor=white)](https://numpy.org/)
-[![CI](https://img.shields.io/badge/CI-Linux%20%7C%20macOS%20%7C%20Windows-2088FF?style=flat-square&logo=githubactions&logoColor=white)](.github/workflows/ci.yml)
+[![CI](https://github.com/666-Quant/kolibribt/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/666-Quant/kolibribt/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/kolibribt?style=flat-square&color=4fb3a5)](https://pypi.org/project/kolibribt/)
 [![License](https://img.shields.io/badge/License-MIT-4fb3a5?style=flat-square)](LICENSE)
 
-**Current version:** 0.13.0 — the Rust core is the only execution backend. The legacy numba JIT backend and dependency were removed; the pure-Python reference simulator remains for parity tests.
+**Current version:** 0.13.1 — the Rust core is the only execution backend. The legacy numba JIT backend and dependency were removed; the pure-Python reference simulator remains for parity tests.
 
 </div>
 
@@ -82,13 +83,26 @@ The native Rust core runs the same semantics across bar, tick/L2 and options eng
 ### Requirements
 
 - Python **>= 3.10**
-- A Rust toolchain (stable) and Cargo
 - NumPy (installed automatically)
 - Optional: `pandas` for DataFrame helpers, `matplotlib` for plots, `pyarrow` for parquet export
+- Building from source only: Rust toolchain (stable) and Cargo
 
-### From source (0.13.0)
+### From PyPI
 
-The native library must be built before importing the package:
+```bash
+pip install kolibribt
+```
+
+Platform wheels bundle the native Rust core; no Rust toolchain is needed.
+Optional extras:
+
+```bash
+pip install "kolibribt[pandas]"   # DataFrame helpers
+pip install "kolibribt[plot]"     # matplotlib + pandas
+pip install pyarrow               # parquet export
+```
+
+### From source (0.13.1)
 
 ```bash
 git clone https://github.com/666-Quant/kolibribt.git
@@ -99,23 +113,14 @@ python -m pip install -e ".[pandas]"
 ```
 
 `rust/build.sh` runs `cargo build --release` and copies the C ABI library into `kolibribt/_native/`.
-
-Optional extras:
-
-```bash
-python -m pip install -e ".[plot]"   # matplotlib + pandas
-python -m pip install pyarrow        # parquet export
-```
+The native library is mandatory; if it is missing, KolibriBT raises an error asking you to run
+`bash rust/build.sh` (there is no Python fallback backend).
 
 ### PyPI status
 
-The current PyPI release is **0.9.0** (the legacy numba era). Version **0.13.0** is built from source or as a platform wheel/sdist with:
-
-```bash
-python -m build
-```
-
-Release publishing is documented in [`docs/publishing.md`](docs/publishing.md). If the native library is missing, KolibriBT raises an error asking you to run `bash rust/build.sh`; there is no Python fallback backend.
+The current PyPI release is **0.13.1** with Linux, Windows and macOS wheels plus an sdist.
+Release publishing uses PyPI Trusted Publishing and is documented in
+[`docs/publishing.md`](docs/publishing.md).
 
 ---
 
@@ -396,7 +401,7 @@ kolibribt/
 │   └── plotting.py           optional matplotlib plots
 ├── rust/                     native Rust core (C ABI + kolibri_rs CLI)
 ├── tests/                    46 pytest tests (Rust-only + parity/golden checks)
-├── pyproject.toml            package metadata, extras, version 0.13.0
+├── pyproject.toml            package metadata, extras, version 0.13.1
 ├── mkdocs.yml                docs site configuration
 └── CHANGELOG.md              release history
 ```
@@ -428,9 +433,10 @@ The suite contains 46 pytest tests covering API, parity/reference checks, rules,
 - [x] Black-Scholes price/greeks/implied vol + multi-leg options backtester
 - [x] Rust CSV/Parquet/Feather IO and binary table transport
 - [x] HTML tearsheet (SVG), optional matplotlib plotting
-- [x] 46 pytest tests + Rust unit tests; GitHub Actions CI and release workflow
-- [x] 0.13.0 wheel/sdist build and mkdocs docs site
-- [ ] PyPI 0.13.0 publication (PyPI currently serves 0.9.0; see [`docs/publishing.md`](docs/publishing.md))
+- [x] 47 pytest tests + Rust unit tests; GitHub Actions CI and release workflow
+- [x] 0.13.1 wheel/sdist build, clean-venv wheel smoke tests, mkdocs docs site
+- [x] PyPI 0.13.1 publication and GitHub Release assets
+- [x] version-sync test across package, Rust crate, lockfile and changelog
 - [ ] order-book queue-position / MBO replay (roadmap)
 - [ ] American-exercise / full option-chain surface calibration (roadmap)
 
@@ -472,7 +478,7 @@ MIT — see [`LICENSE`](LICENSE).
 
 ## Acknowledgments
 
-- README scaffold generated with [readme-ai](https://github.com/eli64s/readme-ai) and edited for 0.13.0 accuracy.
+- README scaffold generated with [readme-ai](https://github.com/eli64s/readme-ai) and edited for 0.13.1 accuracy.
 - Built with Rust, NumPy, pandas and the Rust `arrow-rs` / `parquet` crates.
 
 <div align="right">

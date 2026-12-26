@@ -1,4 +1,4 @@
-# Publish to PyPI on tag push via PyPI trusted publishing.
+# Publish to PyPI on tag push via PyPI trusted publishing and attach assets to a GitHub Release.
 name: Release
 
 on:
@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-wheels:
     name: Build wheel (${{ matrix.os }})
@@ -15,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest, macos-15]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -26,9 +30,19 @@ jobs:
         shell: bash
         run: bash rust/build.sh
       - name: Build platform wheel
+        shell: bash
         run: |
           python -m pip install --upgrade pip build
           python -m build --wheel
+      - name: Smoke-test built wheel in clean venv
+        shell: bash
+        run: |
+          python -m venv .venv-smoke
+          source .venv-smoke/bin/activate 2>/dev/null || source .venv-smoke/Scripts/activate
+          python -m pip install --upgrade pip
+          python -m pip install dist/*.whl
+          cd "$RUNNER_TEMP"
+          python -c "import numpy as np, kolibribt as kbt; from kolibribt import _rust; assert _rust.available() and _rust.backend() == 'rust'; l, s = kbt.scan_symmetric(np.array([-1.0, 1.0], dtype=np.float32), 0.5); assert list(l) == [1] and list(s) == [0]; print('kolibribt', kbt.__version__, 'native core OK')"
       - uses: actions/upload-artifact@v4
         with:
           name: dist-${{ matrix.os }}
@@ -66,3 +80,27 @@ jobs:
           path: dist
           merge-multiple: true
       - uses: pypa/gh-action-pypi-publish@release/v1
+
+  github-release:
+    name: Create GitHub Release
+    needs: [build-wheels, build-sdist]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish Release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "KolibriBT $GITHUB_REF_NAME" \
+              --generate-notes
+          fi

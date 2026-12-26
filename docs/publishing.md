@@ -25,8 +25,8 @@ The GitHub repository has a matching `pypi` environment; the publish job uses
 python -m pytest tests -q --no-header
 cargo test --release --manifest-path rust/Cargo.toml
 python -m build                       # local check; wheels are platform-tagged
-git tag v0.13.0
-git push origin v0.13.0               # triggers release.yml
+git tag v0.13.1
+git push origin v0.13.1               # triggers release.yml
 ```
 
 If PyPI Trusted Publishing cannot be used, define a `TWINE_API_TOKEN` /
