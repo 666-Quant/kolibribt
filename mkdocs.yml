@@ -1,6 +1,6 @@
 site_name: KolibriBT
 site_description: Event-sparse pure-Rust backtesting for bars, tick/L2 orderflow and options
-repo_url: https://github.com/turgutcaibre00-svg/kolibribt
+repo_url: https://github.com/666-Quant/kolibribt
 theme:
   name: material
   palette:

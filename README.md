@@ -91,7 +91,7 @@ The native Rust core runs the same semantics across bar, tick/L2 and options eng
 The native library must be built before importing the package:
 
 ```bash
-git clone https://github.com/turgutcaibre00-svg/kolibribt.git
+git clone https://github.com/666-Quant/kolibribt.git
 cd kolibribt
 
 bash rust/build.sh
@@ -438,7 +438,7 @@ The suite contains 46 pytest tests covering API, parity/reference checks, rules,
 
 ## Documentation and examples
 
-- Documentation site: <https://turgutcaibre00-svg.github.io/kolibribt/>
+- Documentation site: <https://666-Quant.github.io/kolibribt/>
 - API overview: [`docs/api.md`](docs/api.md)
 - Quickstart: [`docs/quickstart.md`](docs/quickstart.md)
 - Rule expressions: [`docs/rules.md`](docs/rules.md)
@@ -454,7 +454,7 @@ The suite contains 46 pytest tests covering API, parity/reference checks, rules,
 
 ## Contributing
 
-Contributions are welcome. Open an issue or pull request at <https://github.com/turgutcaibre00-svg/kolibribt>.
+Contributions are welcome. Open an issue or pull request at <https://github.com/666-Quant/kolibribt>.
 
 1. Fork the repository and create a branch.
 2. Build the Rust core with `bash rust/build.sh`.

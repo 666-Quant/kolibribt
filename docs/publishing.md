@@ -10,7 +10,7 @@ builds an sdist, then publishes to PyPI using **PyPI Trusted Publishing**
 On PyPI → project `kolibribt` → Settings → Publishing (or "Add a new pending
 publisher" if the project is not yet managed by Trusted Publishing), add:
 
-- Owner: `turgutcaibre00-svg`
+- Owner: `666-Quant`
 - Repository: `kolibribt`
 - Workflow name: `release.yml`
 - Environment name: `pypi`

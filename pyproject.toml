@@ -42,11 +42,11 @@ pandas = ["pandas>=2.0"]
 plot = ["matplotlib>=3.8", "pandas>=2.0"]
 
 [project.urls]
-Homepage = "https://turgutcaibre00-svg.github.io/kolibribt/"
-Repository = "https://github.com/turgutcaibre00-svg/kolibribt"
-Documentation = "https://turgutcaibre00-svg.github.io/kolibribt/"
-Issues = "https://github.com/turgutcaibre00-svg/kolibribt/issues"
-Changelog = "https://github.com/turgutcaibre00-svg/kolibribt/blob/main/CHANGELOG.md"
+Homepage = "https://666-Quant.github.io/kolibribt/"
+Repository = "https://github.com/666-Quant/kolibribt"
+Documentation = "https://666-Quant.github.io/kolibribt/"
+Issues = "https://github.com/666-Quant/kolibribt/issues"
+Changelog = "https://github.com/666-Quant/kolibribt/blob/main/CHANGELOG.md"
 
 [tool.setuptools.packages.find]
 include = ["kolibribt*"]

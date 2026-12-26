@@ -182,7 +182,7 @@
   exit-signal events) instead of bar-by-bar; parity across limit/stop/time/
   partial/sizing combinations verified.
 - Docs site built with mkdocs-material and deployed to GitHub Pages
-  (https://turgutcaibre00-svg.github.io/kolibribt/); docs/: index, quickstart,
+  (https://666-Quant.github.io/kolibribt/); docs/: index, quickstart,
   rules, api, benchmarks; mkdocs.yml; PyPI build (python -m build) checked with
   twine; release workflow template in ci/release-pypi.yml.
 - Tests: 25 passed; parity 200/200.
