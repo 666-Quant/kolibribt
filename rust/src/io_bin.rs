@@ -130,16 +130,43 @@ unsafe fn cpath<'a>(p: *const c_char) -> Option<&'a str> {
     CStr::from_ptr(p).to_str().ok()
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn kbt_io_open(path: *const c_char, fmt: i32) -> *mut IoTable {
+unsafe fn open_table(path: *const c_char, fmt: i32, wanted: Option<&[String]>) -> *mut IoTable {
     let Some(p) = cpath(path) else { return std::ptr::null_mut(); };
     let tbl = match fmt {
-        0 => crate::io_csv::read_csv_table(p),
-        1 => crate::io_parquet::read_parquet_table(p),
-        2 => crate::io_parquet::read_feather_table(p),
+        0 => crate::io_csv::read_csv_table_proj(p, wanted),
+        1 => crate::io_parquet::read_parquet_table_proj(p, wanted),
+        2 => crate::io_parquet::read_feather_table_proj(p, wanted),
         _ => Err("unsupported format".to_string()),
     };
     match tbl { Ok(t) => Box::into_raw(Box::new(t)), Err(_) => std::ptr::null_mut() }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_io_open(path: *const c_char, fmt: i32) -> *mut IoTable {
+    open_table(path, fmt, None)
+}
+
+/// Open with column projection pushdown. `names` is an array of UTF-8 byte
+/// pointers with lengths in `lens`. Unknown names are ignored (matching the
+/// historical read-all-then-filter behaviour).
+#[no_mangle]
+pub unsafe extern "C" fn kbt_io_open_proj(
+    path: *const c_char, fmt: i32,
+    names: *const *const u8, lens: *const usize, n_names: usize,
+) -> *mut IoTable {
+    if n_names == 0 {
+        return Box::into_raw(Box::new(IoTable::new()));
+    }
+    if names.is_null() || lens.is_null() { return std::ptr::null_mut(); }
+    let nptrs = std::slice::from_raw_parts(names, n_names);
+    let nlens = std::slice::from_raw_parts(lens, n_names);
+    let mut wanted = Vec::with_capacity(n_names);
+    for i in 0..n_names {
+        if nptrs[i].is_null() { continue; }
+        let raw = std::slice::from_raw_parts(nptrs[i], nlens[i]);
+        if let Ok(s) = std::str::from_utf8(raw) { wanted.push(s.to_string()); }
+    }
+    open_table(path, fmt, Some(&wanted))
 }
 
 #[no_mangle]

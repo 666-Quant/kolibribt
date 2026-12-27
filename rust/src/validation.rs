@@ -302,6 +302,33 @@ pub fn pbo_cscv(mat: &[f64], t: usize, n_trials: usize, n_splits: i64, purge: us
 #[inline] unsafe fn s_f64<'a>(p: *const f64, n: usize) -> &'a [f64] { std::slice::from_raw_parts(p, n) }
 #[inline] unsafe fn m_f64<'a>(p: *mut f64, n: usize) -> &'a mut [f64] { std::slice::from_raw_parts_mut(p, n) }
 
+/// Per-column (per-trial) Sharpe ratios on a row-major T x N matrix,
+/// matching `validation._column_sharpes` / SweepResult.validation_report.
+/// Invalid/too-short/zero-vol columns yield 0.0 (per-trial fallback semantics).
+#[no_mangle]
+pub unsafe extern "C" fn kbt_val_column_sharpes(
+    mat: *const f64, t: usize, n: usize, out: *mut f64,
+) {
+    if t == 0 || n == 0 { return; }
+    let m = std::slice::from_raw_parts(mat, t * n);
+    let dst = std::slice::from_raw_parts_mut(out, n);
+    let mut col = Vec::with_capacity(t);
+    for j in 0..n {
+        col.clear();
+        for i in 0..t {
+            let v = m[i * n + j];
+            if v.is_finite() { col.push(v); }
+        }
+        let k = col.len();
+        if k <= 1 { dst[j] = 0.0; continue; }
+        let mean = col.iter().sum::<f64>() / k as f64;
+        let mut ss = 0.0;
+        for v in &col { let d = *v - mean; ss += d * d; }
+        let sd = (ss / (k - 1) as f64).sqrt();
+        dst[j] = if sd > 0.0 { mean / sd } else { 0.0 };
+    }
+}
+
 #[no_mangle] pub unsafe extern "C" fn kbt_val_expected_max_sharpe(var_sr: f64, n_trials: i64, mean: f64, out: *mut f64) { *out = expected_max_sharpe(var_sr, n_trials, mean); }
 #[no_mangle] pub unsafe extern "C" fn kbt_val_dsr(returns: *const f64, n: usize, n_trials: i64, var_sr: f64, skew_in: f64, kurt_in: f64, use_skew: i32, use_kurt: i32, out: *mut f64) {
     let r = deflated_sharpe(s_f64(returns, n), n_trials, var_sr, skew_in, kurt_in, use_skew != 0, use_kurt != 0);

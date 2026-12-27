@@ -530,6 +530,60 @@ pub unsafe extern "C" fn kbt_spread_ticks(bid: *const f64, ask: *const f64, n: u
     spread_ticks_core(s_f64(bid, n), s_f64(ask, n), tick_size, m_f64(out, n));
 }
 
+
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn kbt_l2_features(
+    bid_px: *const f64, bid_sz: *const f64, ask_px: *const f64, ask_sz: *const f64,
+    n: usize, levels: usize, tick_size: f64,
+    trade_size: *const f64, trade_side: *const f64, has_trade: i32, window: usize,
+    out_mid: *mut f64, out_mp: *mut f64, out_dev: *mut f64, out_spread: *mut f64,
+    out_spread_ticks: *mut f64, out_obi: *mut f64, out_depth: *mut f64, out_ofi: *mut f64,
+    out_tfi: *mut f64, out_delta: *mut f64,
+) {
+    let bpx = s_f64(bid_px, n * levels);
+    let bsz = s_f64(bid_sz, n * levels);
+    let apx = s_f64(ask_px, n * levels);
+    let asz = s_f64(ask_sz, n * levels);
+    let mid = m_f64(out_mid, n);
+    let mp = m_f64(out_mp, n);
+    let dev = m_f64(out_dev, n);
+    let spread = m_f64(out_spread, n);
+    let bid0 = vec![0.0f64; n];
+    let ask0 = vec![0.0f64; n];
+    let bsz0 = vec![0.0f64; n];
+    let asz0 = vec![0.0f64; n];
+    // SAFETY: local vectors are exclusively owned and converted to slices via raw parts below.
+    let mut bid0 = bid0;
+    let mut ask0 = ask0;
+    let mut bsz0 = bsz0;
+    let mut asz0 = asz0;
+    for i in 0..n {
+        let base = i * levels;
+        let b = bpx[base];
+        let a = apx[base];
+        bid0[i] = b;
+        ask0[i] = a;
+        bsz0[i] = bsz[base];
+        asz0[i] = asz[base];
+        let m = 0.5 * (b + a);
+        mid[i] = m;
+        spread[i] = a - b;
+    }
+    microprice_core(&bid0, &ask0, &bsz0, &asz0, mp);
+    for i in 0..n { dev[i] = mp[i] - mid[i]; }
+    spread_ticks_core(&bid0, &ask0, tick_size, m_f64(out_spread_ticks, n));
+    imbalance_core(&bsz0, &asz0, m_f64(out_obi, n));
+    depth_imbalance_core(&bsz, &asz, n, levels, m_f64(out_depth, n));
+    ofi_core(&bid0, &ask0, &bsz0, &asz0, m_f64(out_ofi, n));
+    if has_trade != 0 && !trade_size.is_null() && !trade_side.is_null() {
+        let ts = s_f64(trade_size, n);
+        let td = s_f64(trade_side, n);
+        trade_flow_imbalance_core(ts, td, window, m_f64(out_tfi, n));
+        trade_delta_core(ts, td, m_f64(out_delta, n));
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn kbt_depth_vwap(
     px: *const f64, sz: *const f64, n: usize, levels: usize, qty: f64,

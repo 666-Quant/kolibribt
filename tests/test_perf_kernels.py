@@ -483,3 +483,268 @@ def test_from_signals_bitset_rust_path_and_trades_vectorized():
     rows = r.trades(pandas=False)
     assert len(rows) == r.n_trades
     assert rows[0]["pnl"] == pytest.approx(float(df["pnl"].iloc[0]))
+
+
+def test_l2_features_single_native_bundle_matches_fallback(monkeypatch):
+    if not (_rust.available() and hasattr(_rust, "tick_l2_features")):
+        pytest.skip("native L2 bundle unavailable")
+    rng = np.random.default_rng(17)
+    n, levels = 777, 4
+    bpx = 100 + rng.normal(0, 0.1, (n, levels))
+    apx = bpx + 0.25 + rng.uniform(0, 0.1, (n, levels))
+    bsz = rng.uniform(0.1, 10, (n, levels))
+    asz = rng.uniform(0.1, 10, (n, levels))
+    bsz[3, 0] = np.nan
+    asz[7, 1] = np.inf
+    tsz = rng.uniform(0.1, 5, n)
+    tside = rng.choice([-1.0, 1.0], n)
+    kwargs = dict(tick_size=0.25, trade_size=tsz, trade_side=tside, window=11)
+    fast = kbt.l2_features(bpx, bsz, apx, asz, **kwargs)
+    orig = _rust.tick_l2_features
+    delattr(_rust, "tick_l2_features")
+    try:
+        slow = kbt.l2_features(bpx, bsz, apx, asz, **kwargs)
+    finally:
+        setattr(_rust, "tick_l2_features", orig)
+    assert set(fast) == set(slow)
+    for k in fast:
+        np.testing.assert_allclose(fast[k], slow[k], rtol=0, atol=1e-12, equal_nan=True)
+    no_trade = kbt.l2_features(bpx, bsz, apx, asz, tick_size=0.25)
+    assert "trade_imbalance" not in no_trade and "cum_delta" not in no_trade
+
+
+def test_io_projection_pushdown_for_all_formats(tmp_path, monkeypatch):
+    pytest.importorskip("pandas")
+    pytest.importorskip("pyarrow")
+    import pandas as pd
+    import kolibribt.io as kio
+
+    n = 128
+    rng = np.random.default_rng(19)
+    df = pd.DataFrame({
+        "ts_event": np.arange(n, dtype=np.int64) * 1_000_000_000 + 1_700_000_000_000_000_000,
+        "open": rng.normal(100, 1, n), "high": rng.normal(101, 1, n),
+        "low": rng.normal(99, 1, n), "close": rng.normal(100, 1, n),
+        **{f"feature_{i}": rng.normal(size=n) for i in range(8)},
+    })
+    files = {}
+    for suffix in ("csv", "parquet", "feather"):
+        p = tmp_path / f"bars.{suffix}"
+        if suffix == "csv":
+            df.to_csv(p, index=False)
+        elif suffix == "parquet":
+            df.to_parquet(p, index=False)
+        else:
+            df.to_feather(p)
+        files[suffix] = p
+    lib = _rust.load_library()
+    if lib is None or not hasattr(lib, "kbt_io_open_proj"):
+        pytest.skip("Rust IO projection unavailable")
+    for suffix, path in files.items():
+        got = _rust.io_table_to_arrays(str(path), suffix, columns=["close", "open", "missing"])
+        assert set(got) == {"open", "close"}
+        np.testing.assert_allclose(got["open"], df["open"].to_numpy())
+        np.testing.assert_allclose(got["close"], df["close"].to_numpy())
+        assert _rust.io_table_to_arrays(str(path), suffix, columns=[]) == {}
+    # CSV/Parquet wrappers request projection directly
+    c = kio.load_csv(files["csv"], columns=["open", "high", "low", "close"])
+    pq = kio.load_parquet(files["parquet"], columns=["open", "high", "low", "close"])
+    for fr in (c, pq):
+        assert set(fr) == {"open", "high", "low", "close"}
+        np.testing.assert_allclose(fr["close"], df["close"].to_numpy())
+    raw_f = kio._read_table(files["feather"], format="feather", columns=["open", "high", "low", "close"])
+    assert set(raw_f) == {"open", "high", "low", "close"}
+    # projection is really used (the unprojected open path is not touched)
+    orig = lib.kbt_io_open
+    def _boom(*args):
+        raise AssertionError("projection should not call kbt_io_open")
+    delattr(lib, "kbt_io_open")
+    try:
+        out = _rust.io_table_to_arrays(str(files["parquet"]), "parquet", columns=["close"])
+        np.testing.assert_allclose(out["close"], df["close"].to_numpy())
+    finally:
+        setattr(lib, "kbt_io_open", orig)
+
+
+def test_options_explicit_premium_rust_and_vectorized_trades(monkeypatch):
+    if not (_rust.available() and hasattr(_rust, "options_prepare_premiums")):
+        pytest.skip("native option premium kernel unavailable")
+    n = 1200
+    rng = np.random.default_rng(23)
+    spot = 100 + np.cumsum(rng.normal(0, 0.2, n))
+    ent = np.zeros(n, bool); ext = np.zeros(n, bool)
+    ent[::60] = True; ext[30::60] = True
+    legs = kbt.iron_condor(90, 96, 104, 110, expiry_idx=n - 10, multiplier=50)
+    prems = [80 + np.cumsum(rng.normal(0, 0.03, n)) for _ in range(4)]
+    ts = np.arange(n, dtype=np.int64) * 1000
+    kw = dict(premiums=prems, rate=0.02, contracts=2, fee_per_contract=0.75,
+              slippage_frac=0.001, init_cash=50_000.0,
+              day_end=np.array([599, n - 1]), timestamps=ts)
+    fast = kbt.simulate_options(legs, spot, ent, ext, **kw)
+    orig = _rust.options_prepare_premiums
+    monkeypatch.delattr(_rust, "options_prepare_premiums")
+    slow = kbt.simulate_options(legs, spot, ent, ext, **kw)
+    np.testing.assert_allclose(fast.day_eq, slow.day_eq, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(fast.pnls, slow.pnls, rtol=0, atol=1e-12)
+    assert fast.trades(pandas=False) == slow.trades(pandas=False)
+    df = fast.trades()
+    assert list(df.columns) == ["trade", "entry_idx", "exit_idx", "exit_reason",
+                               "entry_value", "exit_value", "fees", "pnl",
+                               "entry_ts", "exit_ts", "duration_ns"]
+    assert len(df) == fast.n_trades == len(fast.option_trades)
+    assert fast.option_trades[0] == fast.trades(pandas=False)[0]
+    with pytest.raises(ValueError):
+        kbt.simulate_options(legs, spot, ent, ext, premiums=[[-1.0] * n] * 4)
+
+
+def test_expiry_payoff_native_matches_fallback(monkeypatch):
+    if not (_rust.available() and hasattr(_rust, "options_expiry_payoff")):
+        pytest.skip("native expiry payoff unavailable")
+    spot = np.linspace(70, 130, 17)
+    legs = kbt.iron_condor(85, 95, 105, 115)
+    prems = [1.5, 3.0, 2.5, 1.0]
+    fast = kbt.expiry_payoff(legs, spot, premiums=prems)
+    scalar_fast = kbt.expiry_payoff(legs, 100.0, premiums=prems)
+    orig = _rust.options_expiry_payoff
+    monkeypatch.delattr(_rust, "options_expiry_payoff")
+    slow = kbt.expiry_payoff(legs, spot, premiums=prems)
+    scalar_slow = kbt.expiry_payoff(legs, 100.0, premiums=prems)
+    np.testing.assert_allclose(fast, slow, rtol=0, atol=1e-12)
+    assert scalar_fast == pytest.approx(scalar_slow, abs=1e-12)
+
+
+def test_metrics_monthly_and_drawdowns_rust_match_fallback(monkeypatch):
+    if not (_rust.available() and hasattr(_rust, "metric_monthly_returns")):
+        pytest.skip("native monthly/drawdown kernels unavailable")
+    import kolibribt.metrics as met
+    rng = np.random.default_rng(29)
+    days = np.arange(np.datetime64("2020-01-01"), np.datetime64("2024-01-01"), np.timedelta64(1, "D"))
+    labels = [str(d.astype("datetime64[D]")) for d in days]
+    eq = np.maximum(1.0 + np.cumsum(rng.normal(0.0002, 0.01, len(days))), 0.2)
+    m_fast = met.monthly_returns(eq, labels)
+    d_fast = met.drawdowns_table(eq, labels)
+    monkeypatch.delattr(_rust, "metric_monthly_returns")
+    m_slow = met.monthly_returns(eq, labels)
+    monkeypatch.delattr(_rust, "metric_drawdown_episodes")
+    d_slow = met.drawdowns_table(eq, labels)
+    assert list(m_fast.columns) == list(m_slow.columns)
+    assert list(m_fast["month"]) == list(m_slow["month"])
+    np.testing.assert_allclose(m_fast["return_pct"], m_slow["return_pct"], rtol=0, atol=1e-12)
+    assert d_fast == d_slow and len(d_fast) > 0
+
+
+def test_fast_scan_prepare_and_bitsets_rust_match_fallback(monkeypatch):
+    import kolibribt._fast as fastmod
+    if not _rust.available():
+        pytest.skip("native core missing")
+    rng = np.random.default_rng(31)
+    n = 40003
+    f = rng.normal(size=n)
+    f[::701] = np.nan
+    for dtype in (np.float64, np.float32):
+        arr = f.astype(dtype)
+        for thr in (-0.25, 0.0, 0.4):
+            t = np.float32(thr) if dtype == np.float32 else float(thr)
+            ng = np.float32(-thr) if dtype == np.float32 else -float(thr)
+            for fn_name, expected in (
+                ("scan_gt", np.flatnonzero(arr > t).astype(np.int64)),
+                ("scan_lt", np.flatnonzero(arr < t).astype(np.int64)),
+            ):
+                got = getattr(kbt, fn_name)(arr, thr)
+                np.testing.assert_array_equal(got, expected)
+                orig = getattr(_rust, fn_name)
+                setattr(_rust, fn_name, None)
+                try:
+                    fallback = getattr(kbt, fn_name)(arr, thr)
+                finally:
+                    setattr(_rust, fn_name, orig)
+                np.testing.assert_array_equal(got, fallback)
+            lo, so = kbt.scan_symmetric(arr, thr)
+            gt, lt = arr > t, arr < ng
+            np.testing.assert_array_equal(lo, np.flatnonzero(gt & ~lt).astype(np.int64))
+            np.testing.assert_array_equal(so, np.flatnonzero(lt & ~gt).astype(np.int64))
+    le = rng.random(n) < 0.05; se = rng.random(n) < 0.05
+    lx = rng.random(n) < 0.02; sx = rng.random(n) < 0.02
+    got = kbt.prepare_signals_fast(le, lx, se, sx)
+    exp = (np.flatnonzero(le & ~se).astype(np.int64), np.flatnonzero(se & ~le).astype(np.int64),
+           np.flatnonzero(lx).astype(np.int64), np.flatnonzero(sx).astype(np.int64))
+    for a, b in zip(got, exp):
+        np.testing.assert_array_equal(a, b)
+    orig = _rust.prepare_signal_indices
+    setattr(_rust, "prepare_signal_indices", None)
+    try:
+        fb = kbt.prepare_signals_fast(le, lx, se, sx)
+    finally:
+        setattr(_rust, "prepare_signal_indices", orig)
+    for a, b in zip(got, fb):
+        np.testing.assert_array_equal(a, b)
+    thrs = [float(np.float32(x)) for x in (-0.2, 0.2, 0.7)]
+    for dtype in (np.float64, np.float32):
+        arr = f.astype(dtype)
+        ol, os_ = kbt.bitsets_symmetric(arr, thrs)
+        t = np.asarray([float(np.float32(x)) if dtype == np.float32 else x for x in thrs],
+                       dtype=np.float32 if dtype == np.float32 else np.float64)
+        gt = t[:, None] < arr[None, :]
+        lt = (-t)[:, None] > arr[None, :]
+        for mat, mask in ((ol, gt & ~lt), (os_, lt & ~gt)):
+            got_bits = np.unpackbits(mat.view(np.uint8), axis=1, bitorder="little")[:, :n].astype(bool)
+            np.testing.assert_array_equal(got_bits, mask)
+        orig_bs = _rust.bitsets_symmetric
+        setattr(_rust, "bitsets_symmetric", None)
+        try:
+            ol2, os2 = kbt.bitsets_symmetric(arr, thrs)
+        finally:
+            setattr(_rust, "bitsets_symmetric", orig_bs)
+        np.testing.assert_array_equal(ol, ol2)
+        np.testing.assert_array_equal(os_, os2)
+
+
+def test_strategy_boolean_rules_and_from_signals_native_bits(monkeypatch):
+    if not (_rust.available() and hasattr(_rust, "prepare_signal_bits")):
+        pytest.skip("native signal bits unavailable")
+    data, de = _data(4000, 37)
+    n = len(data["close"])
+    idx = np.arange(n)
+    le = (idx % 47) == 0
+    lx = (idx % 47) == 20
+    se = (idx % 53) == 0
+    sx = (idx % 53) == 25
+    st = (
+        kbt.Strategy.create("bool")
+        .long_entry(le).long_exit(lx).short_entry(se).short_exit(sx)
+        .stop_loss(fraction=0.002).take_profit(fraction=0.004)
+    )
+    native = st.run(data, day_end=de)
+    fs_native = kbt.from_signals(open_=data["open"], high=data["high"], low=data["low"],
+                                  close=data["close"], long_entry=le, long_exit=lx,
+                                  short_entry=se, short_exit=sx, day_end=de)
+    monkeypatch.delattr(_rust, "prepare_signal_bits")
+    fallback = st.run(data, day_end=de)
+    fs_fallback = kbt.from_signals(open_=data["open"], high=data["high"], low=data["low"],
+                                    close=data["close"], long_entry=le, long_exit=lx,
+                                    short_entry=se, short_exit=sx, day_end=de)
+    for a, b in ((native, fallback), (fs_native, fs_fallback)):
+        assert a.n_trades == b.n_trades
+        np.testing.assert_allclose(a.day_eq, b.day_eq, rtol=0, atol=1e-15)
+        np.testing.assert_allclose(a.pnls, b.pnls, rtol=0, atol=1e-12)
+    assert native.trades(pandas=False) == fallback.trades(pandas=False)
+
+
+def test_sweep_validation_report_native_column_sharpes(monkeypatch):
+    if not (_rust.available() and hasattr(_rust, "val_column_sharpes")):
+        pytest.skip("native validation kernel unavailable")
+    data, de = _data(3000, 43)
+    st = (
+        kbt.Strategy.create("val")
+        .long_entry("microprice_dev > thr").short_entry("microprice_dev < -thr")
+        .long_exit("microprice_dev < 0.0").short_exit("microprice_dev > 0.0")
+        .params(thr=[0.3, 0.6, 0.9, 1.2])
+    )
+    sw = st.sweep(data, day_end=de, workers=2)
+    fast = sw.validation_report(n_splits=6, max_combos=16)
+    monkeypatch.delattr(_rust, "val_column_sharpes")
+    slow = sw.validation_report(n_splits=6, max_combos=16)
+    for k in ("var_sr", "n_trials", "best_params"):
+        assert fast[k] == slow[k]
+    assert fast["pbo"] == slow["pbo"]
+    assert fast["dsr"] == slow["dsr"]

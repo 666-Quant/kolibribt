@@ -11,6 +11,11 @@
   `rust/Cargo.toml`, `rust/Cargo.lock` and `CHANGELOG.md`.
 - Documentation: rebuilt gh-pages site, current benchmark tables, PyPI install
   instructions, release/CI badges and project URLs for the 666-Quant account.
+- Performance (4th pass): single-call Rust L2 feature bundle, column-projection
+  pushdown for Parquet/Feather/CSV reads, Rust explicit option-premium prep and
+  expiry payoff, vectorised/lazy trade tables, Rust monthly-return and drawdown
+  episode kernels, Rust per-trial validation Sharpes, AVX2 exact-size dense
+  scans / boolean signal bitset prep; 71 pytest tests.
 
 ## 0.13.0
 - **Legacy JIT/Python backend removed**; the native Rust core is the only

@@ -272,6 +272,95 @@ pub fn alpha_beta(r: &[f64], b: &[f64], periods: f64, out: &mut [f64; 4]) {
     *out = [alpha_ann, beta, corr, ir];
 }
 
+
+/// Monthly compounded percentage returns for contiguous month ids.
+/// `out_ret` capacity must be >= n (max number of groups is n).
+/// Returns the number of month groups written.
+pub fn monthly_returns_by_id(eq: &[f64], ids: &[i64], out_ret: &mut [f64]) -> usize {
+    let n = eq.len();
+    if n == 0 { return 0; }
+    let mut g = 0usize;
+    let mut start = 0usize;
+    let mut prev_end = 1.0f64;
+    while start < n {
+        let id = ids[start];
+        let mut end = start + 1;
+        while end < n && ids[end] == id { end += 1; }
+        let cur_last = eq[end - 1];
+        out_ret[g] = (cur_last / prev_end - 1.0) * 100.0;
+        g += 1;
+        prev_end = cur_last;
+        start = end;
+    }
+    g
+}
+
+/// Drawdown episodes matching `metrics.drawdowns_table` (unsorted, in path order).
+/// Writes indices/depth/length arrays up to cap and returns episode count.
+#[allow(clippy::too_many_arguments)]
+pub fn drawdown_episodes(
+    eq: &[f64], cap: usize,
+    peak_idx: &mut [i64], trough_idx: &mut [i64], recovery_idx: &mut [i64],
+    depth_pct: &mut [f64], length_days: &mut [i64],
+) -> usize {
+    let n = eq.len();
+    if n == 0 { return 0; }
+    let mut peaks = vec![0.0f64; n];
+    let mut p = eq[0];
+    peaks[0] = p;
+    for i in 1..n { if eq[i] > p { p = eq[i]; } peaks[i] = p; }
+    let mut count = 0usize;
+    let mut i = 1usize;
+    while i < n && count < cap {
+        if eq[i] >= peaks[i - 1] { i += 1; continue; }
+        let pi = i - 1;
+        let mut j = i;
+        let mut ti = i;
+        while j < n && eq[j] < eq[pi] {
+            if eq[j] < eq[ti] { ti = j; }
+            j += 1;
+        }
+        let rec = if j < n { j as i64 } else { -1 };
+        let depth = if eq[pi] > 0.0 { (1.0 - eq[ti] / eq[pi]) * 100.0 } else { 0.0 };
+        let end_idx = if rec >= 0 { rec } else { (n - 1) as i64 };
+        peak_idx[count] = pi as i64;
+        trough_idx[count] = ti as i64;
+        recovery_idx[count] = rec;
+        depth_pct[count] = depth;
+        length_days[count] = end_idx - pi as i64;
+        count += 1;
+        i = if j < n { j + 1 } else { n };
+    }
+    count
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_metric_monthly_returns(
+    eq: *const f64, n: usize, ids: *const i64, out_ret: *mut f64,
+) -> usize {
+    if n == 0 { return 0; }
+    let eq_s = s_f64(eq, n);
+    let ids_s = std::slice::from_raw_parts(ids, n);
+    let out_s = std::slice::from_raw_parts_mut(out_ret, n);
+    monthly_returns_by_id(eq_s, ids_s, out_s)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_metric_drawdown_episodes(
+    eq: *const f64, n: usize,
+    peak_idx: *mut i64, trough_idx: *mut i64, recovery_idx: *mut i64,
+    depth_pct: *mut f64, length_days: *mut i64,
+) -> usize {
+    if n == 0 { return 0; }
+    let eq_s = s_f64(eq, n);
+    let pi = std::slice::from_raw_parts_mut(peak_idx, n);
+    let ti = std::slice::from_raw_parts_mut(trough_idx, n);
+    let ri = std::slice::from_raw_parts_mut(recovery_idx, n);
+    let dp = std::slice::from_raw_parts_mut(depth_pct, n);
+    let ld = std::slice::from_raw_parts_mut(length_days, n);
+    drawdown_episodes(eq_s, n, pi, ti, ri, dp, ld)
+}
+
 // C ABI
 #[inline] unsafe fn s_f64<'a>(p: *const f64, n: usize) -> &'a [f64] { std::slice::from_raw_parts(p, n) }
 #[inline] unsafe fn m_f64<'a>(p: *mut f64, n: usize) -> &'a mut [f64] { std::slice::from_raw_parts_mut(p, n) }

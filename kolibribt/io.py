@@ -87,10 +87,8 @@ def _read_table(path: str | Path, *, format: str | None = None, columns: Iterabl
     p = Path(path)
     fmt = (format or p.suffix.lstrip(".")).lower()
     if fmt in ("csv", "parquet", "pq", "arrow", "feather", "ipc") and _use_rust_io():
-        raw = _rust.io_table_to_arrays(str(p), fmt)
-        if columns is not None:
-            want = set(dict.fromkeys(list(columns)))
-            raw = {k: v for k, v in raw.items() if k in want}
+        want = None if columns is None else list(dict.fromkeys(str(c) for c in columns))
+        raw = _rust.io_table_to_arrays(str(p), fmt, columns=want)
         out: dict[str, Any] = {}
         for k in list(raw.keys()):
             v = raw.pop(k)

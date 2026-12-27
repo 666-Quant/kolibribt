@@ -89,3 +89,33 @@ bitsets, zero-copy results), removes dead/duplicate premium copies in
 `simulate_options`, vectorises `Result.trades()` into a columnar pandas frame,
 and moves boolean-mask bitset packing/indexing into Rust (AVX2 pack, scalar
 fallback).
+
+
+Fourth pass (measured against commit `7cdca9d`, same machine; synthetic timing data):
+
+| workload | before | after | speedup |
+| --- | ---: | ---: | ---: |
+| L2 feature bundle (200k × 5 levels + trades) | 28.8 ms | 24.1 ms | ~1.19× |
+| Parquet load projection (100k × 32 cols → 5 cols) | 25.9 ms | 4.9 ms | **~5.3× faster** |
+| CSV load projection (100k × 32 cols → 5 cols) | 261.3 ms | 131.4 ms | **~1.99× faster** |
+| Feather projected read (100k × 32 cols → 5 cols) | 20.6 ms | 9.4 ms | **~2.20× faster** |
+| options explicit-premiums backtest (200k × 4 legs) | 5.78 ms | 5.16 ms | ~1.12× |
+| `TickResult.trades()` 100k trades with timestamps (pandas) | 530.4 ms | 26.4 ms | **~20.1× faster** |
+| `TickResult.trades()` 100k trades (list of dicts) | 296.8 ms | 199.9 ms | ~1.48× |
+| `Result.trades()` 150k trades (list of dicts) | 271.4 ms | 214.0 ms | ~1.27× |
+| `monthly_returns` 50k daily points | 11.7 ms | 5.5 ms | **~2.13× faster** |
+| `drawdowns_table` 50k daily points | 23.9 ms | 0.89 ms | **~26.9× faster** |
+| `scan_symmetric` 4M bars | 17.2 ms | 12.0 ms | ~1.43× |
+| `prepare_signals_fast` 4M bars | 11.6 ms | 4.8 ms | **~2.39× faster** |
+| `bitsets_symmetric` 4M bars × 8 thresholds | 31.6 ms | 9.0 ms | **~3.51× faster** |
+| boolean-array Strategy run 1M bars | 9.0 ms | 7.6 ms | ~1.19× |
+| `from_signals` 1M bars | 8.5 ms | 7.0 ms | ~1.22× |
+| `SweepResult.validation_report` 200 configs | 9.2 ms | 4.4 ms | **~2.09× faster** |
+
+This pass moves the remaining hot loops into Rust: single-call `kbt_l2_features`,
+Parquet/Feather/CSV column-projection pushdown (`kbt_io_open_proj`), explicit
+option-premium preparation/settlement and expiry payoff (`kbt_options_prepare_premiums`,
+`kbt_options_expiry_payoff`), lazy columnar options/tick trade tables, Rust
+monthly-return aggregation and drawdown-episode extraction, Rust per-trial
+Sharpes for sweep validation, and AVX2 two-pass dense index scans + boolean
+signal bitset preparation with exact-size output allocation.

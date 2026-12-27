@@ -120,74 +120,63 @@ class Result:
                 pass
         return dd
 
+    def _trade_columns(self) -> dict[str, np.ndarray] | None:
+        """Columnar embedded trade log, or ``None`` when not recorded."""
+        ta = self.trade_arrays
+        n_tr = len(self.pnls)
+        if ta is None or n_tr != len(ta.get("entry_idx", ())):
+            return None
+        side = np.asarray(ta["side"])
+        reason = np.asarray(ta["reason"])
+        entry_idx = np.asarray(ta["entry_idx"], dtype=np.int64)
+        exit_idx = np.asarray(ta["exit_idx"], dtype=np.int64)
+        if n_tr == 0:
+            reason_arr = np.empty(0, dtype=object)
+        elif int(reason.min()) >= 0 and int(reason.max()) <= 6:
+            lut = np.array([REASON_LABELS.get(i, str(i)) for i in range(7)], dtype=object)
+            reason_arr = lut[reason]
+        else:
+            reason_arr = np.array([REASON_LABELS.get(int(r), str(int(r))) for r in reason], dtype=object)
+        if ta.get("symbol") is not None:
+            syms = np.asarray(ta["symbol"], dtype=object)
+        else:
+            syms = np.full(n_tr, self.symbol, dtype=object)
+        return {
+            "trade": np.arange(1, n_tr + 1, dtype=np.int64),
+            "symbol": syms,
+            "side": np.where(side > 0, "long", "short"),
+            "entry_idx": entry_idx,
+            "exit_idx": exit_idx,
+            "entry_price": np.asarray(ta["entry_price"], dtype=np.float64),
+            "exit_price": np.asarray(ta["exit_price"], dtype=np.float64),
+            "reason": reason_arr,
+            "bars_held": exit_idx - entry_idx,
+            "pnl": np.asarray(self.pnls, dtype=np.float64),
+        }
+
+    @staticmethod
+    def _columns_to_rows(cols: dict[str, np.ndarray]) -> list[dict[str, Any]]:
+        keys = list(cols.keys())
+        vals = [np.asarray(cols[k]).tolist() for k in keys]
+        return [dict(zip(keys, row)) for row in zip(*vals)]
+
     def trades(self, *, pandas: bool = True):
         """Closed trades as a DataFrame (or list of dicts).
 
         When the run recorded a trade log the frame contains entry/exit bar
         indices, prices, side, exit reason and bars held; otherwise only PnLs.
         """
-        rows: list[dict[str, Any]] = []
-        ta = self.trade_arrays
-        n_tr = len(self.pnls)
-        if ta is not None and n_tr == len(ta.get("entry_idx", ())):
+        cols = self._trade_columns()
+        if cols is not None:
             if pandas:
                 try:
                     import pandas as pd
 
-                    side = np.asarray(ta["side"])
-                    reason = np.asarray(ta["reason"])
-                    entry_idx = np.asarray(ta["entry_idx"], dtype=np.int64)
-                    exit_idx = np.asarray(ta["exit_idx"], dtype=np.int64)
-                    labels = {1: "stop", 2: "take_profit", 3: "signal", 4: "time", 5: "end_of_data", 6: "take_profit_partial"}
-                    if n_tr == 0:
-                        reason_arr = np.empty(0, dtype=object)
-                    elif int(reason.min()) >= 0 and int(reason.max()) <= 6:
-                        lut = np.array([labels.get(i, str(i)) for i in range(7)], dtype=object)
-                        reason_arr = lut[reason]
-                    else:
-                        reason_arr = np.array([labels.get(int(r), str(int(r))) for r in reason], dtype=object)
-                    if ta.get("symbol") is not None:
-                        syms = np.asarray(ta["symbol"], dtype=object)
-                    else:
-                        syms = np.full(n_tr, self.symbol, dtype=object)
-                    data = {
-                        "trade": np.arange(1, n_tr + 1, dtype=np.int64),
-                        "symbol": syms,
-                        "side": np.where(side > 0, "long", "short"),
-                        "entry_idx": entry_idx,
-                        "exit_idx": exit_idx,
-                        "entry_price": np.asarray(ta["entry_price"], dtype=np.float64),
-                        "exit_price": np.asarray(ta["exit_price"], dtype=np.float64),
-                        "reason": reason_arr,
-                        "bars_held": exit_idx - entry_idx,
-                        "pnl": np.asarray(self.pnls, dtype=np.float64),
-                    }
-                    return pd.DataFrame(data)
+                    return pd.DataFrame(cols)
                 except ImportError:  # pragma: no cover - optional pandas
                     pass
-            for i in range(n_tr):
-                side = int(ta["side"][i])
-                reason = int(ta["reason"][i])
-                entry_idx = int(ta["entry_idx"][i])
-                exit_idx = int(ta["exit_idx"][i])
-                row = {
-                    "trade": i + 1,
-                    "symbol": self.symbol,
-                    "side": "long" if side > 0 else "short",
-                    "entry_idx": entry_idx,
-                    "exit_idx": exit_idx,
-                    "entry_price": float(ta["entry_price"][i]),
-                    "exit_price": float(ta["exit_price"][i]),
-                    "reason": REASON_LABELS.get(reason, str(reason)),
-                    "bars_held": exit_idx - entry_idx,
-                    "pnl": float(self.pnls[i]),
-                }
-                syms = ta.get("symbol")
-                if syms is not None:
-                    row["symbol"] = str(syms[i])
-                rows.append(row)
-        else:
-            rows = [{"trade": i + 1, "pnl": float(p)} for i, p in enumerate(self.pnls)]
+            return self._columns_to_rows(cols)
+        rows = [{"trade": i + 1, "pnl": float(p)} for i, p in enumerate(self.pnls)]
         if pandas:
             try:
                 import pandas as pd
@@ -385,23 +374,30 @@ class SweepResult:
         """Plateau score: mean metric of self + immediate grid neighbours."""
         if not self.results:
             return []
-        idx_map: dict[tuple, int] = {self._row_key(r): i for i, r in enumerate(self.results)}
+        results = self.results
+        keys = [self._row_key(r) for r in results]
+        idx_map: dict[tuple, int] = {k: i for i, k in enumerate(keys)}
+        vals = [r.stats().get(metric) for r in results]
+        grid_pos = {
+            name: {v: pos for pos, v in enumerate(self.grid.get(name, []))}
+            for name in self.param_names
+        }
         rows: list[dict[str, Any]] = []
-        vals = [r.stats().get(metric) for r in self.results]
-        for i, r in enumerate(self.results):
+        for i, r in enumerate(results):
             v = vals[i]
+            key = keys[i]
             nb_vals: list[float] = []
             for dim, name in enumerate(self.param_names):
-                key = list(self._row_key(r))
-                grid_vals = self.grid.get(name, [])
-                if key[dim] not in grid_vals:
+                gpos = grid_pos[name]
+                if key[dim] not in gpos:
                     continue
-                pos = grid_vals.index(key[dim])
+                pos = gpos[key[dim]]
+                gvals = self.grid.get(name, [])
                 for delta in (-1, 1):
                     nj = pos + delta
-                    if 0 <= nj < len(grid_vals):
+                    if 0 <= nj < len(gvals):
                         nk = list(key)
-                        nk[dim] = grid_vals[nj]
+                        nk[dim] = gvals[nj]
                         j = idx_map.get(tuple(nk))
                         if j is not None and vals[j] is not None:
                             nb_vals.append(float(vals[j]))
@@ -427,14 +423,14 @@ class SweepResult:
         if by == "plateau":
             rows = self.robustness(metric)
         else:
-            rows = [
-                {
+            rows = []
+            for r in self.results:
+                mv = r.stats().get(metric)
+                rows.append({
                     "params": dict(r.params),
                     **{f"param_{k}": r.params.get(k) for k in self.param_names},
-                    "metric": r.stats().get(metric),
-                }
-                for r in self.results
-            ]
+                    "metric": mv,
+                })
             rows.sort(key=lambda x: (x["metric"] is not None, x["metric"] if x["metric"] is not None else float("-inf")), reverse=True)
         return rows[: int(n)]
 
@@ -460,12 +456,16 @@ class SweepResult:
             mat, n_splits=n_splits, purge_days=purge_days,
             embargo_days=embargo_days, max_combos=max_combos, seed=seed,
         )
-        per_trial = []
-        for j in range(mat.shape[1]):
-            col = mat[:, j]
-            col = col[np.isfinite(col)]
-            sd = float(np.std(col, ddof=1)) if len(col) > 1 else 0.0
-            per_trial.append(float(np.mean(col) / sd) if sd > 0 else 0.0)
+        per_trial = None
+        if hasattr(_rust, "val_column_sharpes") and hasattr(_rust.load_library(), "kbt_val_column_sharpes"):
+            per_trial = _rust.val_column_sharpes(mat)
+        if per_trial is None:
+            per_trial = []
+            for j in range(mat.shape[1]):
+                col = mat[:, j]
+                col = col[np.isfinite(col)]
+                sd = float(np.std(col, ddof=1)) if len(col) > 1 else 0.0
+                per_trial.append(float(np.mean(col) / sd) if sd > 0 else 0.0)
         var_sr = float(np.var(per_trial, ddof=1)) if len(per_trial) > 1 else 0.0
         best = self.best(metric)
         dsr = None
@@ -1026,11 +1026,34 @@ class Strategy:
                 except Exception as exc:
                     if "RuleError" in type(exc).__name__ or "missing" in str(exc):
                         raise
-        bits = {k: self._bits_for_rule(k, ctx, params, param_names) for k in ("long_entry", "short_entry", "long_exit", "short_exit")}
-        le = bits["long_entry"]
-        se = bits["short_entry"]
-        e_long = le & ~se
-        e_short = se & ~le
+        rule_keys = ("long_entry", "short_entry", "long_exit", "short_exit")
+        raw_rules = [self._rules.get(k) for k in rule_keys]
+        native_bits = None
+        prep_fn = getattr(_rust, "prepare_signal_bits", None)
+        if all(r is None or not isinstance(r, str) for r in raw_rules) and prep_fn is not None:
+            arr_by_key: dict[str, np.ndarray] = {}
+            for k, r in zip(rule_keys, raw_rules):
+                if r is None:
+                    arr_by_key[k] = np.zeros(n, dtype=np.bool_)
+                else:
+                    arr = np.asarray(r, dtype=np.bool_).reshape(-1)
+                    if arr.shape[0] != n:
+                        raise ValueError(f"rule {k!r} array length {arr.shape[0]} != {n}")
+                    arr_by_key[k] = arr
+            native_bits = prep_fn(
+                arr_by_key["long_entry"], arr_by_key["long_exit"],
+                arr_by_key["short_entry"], arr_by_key["short_exit"],
+            )
+        if native_bits is not None:
+            e_long, e_short, xl_native, xs_native = native_bits
+            bits = {"long_entry": e_long, "short_entry": e_short,
+                    "long_exit": xl_native, "short_exit": xs_native}
+        else:
+            bits = {k: self._bits_for_rule(k, ctx, params, param_names) for k in rule_keys}
+            le = bits["long_entry"]
+            se = bits["short_entry"]
+            e_long = le & ~se
+            e_short = se & ~le
         sl, tp, fee_frac, slip_frac, trail, be = self._fractions(ctx, params)
         otype, off, ttl, pfrac, tp2 = self._order_and_partial(ctx)
         fr = ctx["frame"]
@@ -1874,15 +1897,27 @@ def from_signals(
     l = np.ascontiguousarray(np.asarray(low, dtype=np.float64).reshape(-1))
     c = np.ascontiguousarray(np.asarray(close, dtype=np.float64).reshape(-1))
     n = c.shape[0]
-    le = kbt.to_bits(np.asarray(long_entry, dtype=np.bool_).reshape(-1))
-    lx = kbt.to_bits(np.asarray(long_exit, dtype=np.bool_).reshape(-1))
-    se = kbt.to_bits(np.asarray(short_entry, dtype=np.bool_).reshape(-1))
-    sx = kbt.to_bits(np.asarray(short_exit, dtype=np.bool_).reshape(-1))
+    le_b = np.asarray(long_entry, dtype=np.bool_).reshape(-1)
+    lx_b = np.asarray(long_exit, dtype=np.bool_).reshape(-1)
+    se_b = np.asarray(short_entry, dtype=np.bool_).reshape(-1)
+    sx_b = np.asarray(short_exit, dtype=np.bool_).reshape(-1)
+    native_bits = None
+    if _rust.backend() == "rust" and hasattr(_rust, "prepare_signal_bits"):
+        native_bits = _rust.prepare_signal_bits(le_b, lx_b, se_b, sx_b)
+    if native_bits is not None:
+        e_long, e_short, lx, sx = native_bits
+    else:
+        le = kbt.to_bits(le_b)
+        lx = kbt.to_bits(lx_b)
+        se = kbt.to_bits(se_b)
+        sx = kbt.to_bits(sx_b)
+        e_long = le & ~se
+        e_short = se & ~le
     blocks = kbt.prepare_blocks(h, l)
     de = np.ascontiguousarray(np.asarray(day_end, dtype=np.int64).reshape(-1))
     rr = _rust.simulate_fast_bits(
         open_=o, high=h, low=l, close=c,
-        long_bits=le & ~se, short_bits=se & ~le,
+        long_bits=e_long, short_bits=e_short,
         exit_long_bits=lx, exit_short_bits=sx,
         day_end=de, blocks=blocks,
         contracts=float(contracts), sl_stop=float(sl_stop or 0.0),

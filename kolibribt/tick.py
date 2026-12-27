@@ -171,6 +171,13 @@ def l2_features(
 ) -> dict[str, np.ndarray]:
     """Convenience bundle of L2 orderflow features from snapshot arrays."""
     bpx, bsz, apx, asz = _prepare_depth_arrays(bid_px, bid_sz, ask_px, ask_sz)
+    if _rust.backend() == "rust" and hasattr(_rust, "tick_l2_features"):
+        native = _rust.tick_l2_features(
+            bpx, bsz, apx, asz, float(tick_size),
+            trade_size=trade_size, trade_side=trade_side, window=int(window),
+        )
+        if native is not None:
+            return native
     bid = bpx[:, 0]
     ask = apx[:, 0]
     bsz0 = bsz[:, 0]
@@ -321,15 +328,44 @@ def _make_tick_result_class():
         day_end: np.ndarray | None = None
 
         def trades(self, *, pandas: bool = True):
+            cols = self._trade_columns()
+            if cols is not None and self.timestamps is not None:
+                ts = np.asarray(self.timestamps, dtype=np.int64).reshape(-1)
+                ei = cols["entry_idx"]
+                xi = cols["exit_idx"]
+                n_tr = len(ei)
+                if n_tr == 0:
+                    entry_ts = np.empty(0, dtype=np.int64)
+                    exit_ts = np.empty(0, dtype=np.int64)
+                    ok = True
+                else:
+                    ok = bool(ei.min() >= 0 and ei.max() < len(ts) and xi.min() >= 0 and xi.max() < len(ts))
+                    if ok:
+                        entry_ts = ts[ei]
+                        exit_ts = ts[xi]
+                if ok:
+                    cols = dict(cols)
+                    cols["entry_ts"] = entry_ts
+                    cols["exit_ts"] = exit_ts
+                    cols["duration_ns"] = exit_ts - entry_ts
+                    if pandas:
+                        try:
+                            import pandas as pd
+
+                            return pd.DataFrame(cols)
+                        except ImportError:  # pragma: no cover
+                            pass
+                    return self._columns_to_rows(cols)
             r0 = super().trades(pandas=False)
             if self.timestamps is not None and isinstance(r0, list):
+                ts = np.asarray(self.timestamps, dtype=np.int64).reshape(-1)
                 for row in r0:
                     ei = int(row.get("entry_idx", -1))
                     xi = int(row.get("exit_idx", -1))
-                    if 0 <= ei < len(self.timestamps):
-                        row["entry_ts"] = int(self.timestamps[ei])
-                    if 0 <= xi < len(self.timestamps):
-                        row["exit_ts"] = int(self.timestamps[xi])
+                    if 0 <= ei < len(ts):
+                        row["entry_ts"] = int(ts[ei])
+                    if 0 <= xi < len(ts):
+                        row["exit_ts"] = int(ts[xi])
                     if "entry_ts" in row and "exit_ts" in row:
                         row["duration_ns"] = int(row["exit_ts"] - row["entry_ts"])
             if pandas:

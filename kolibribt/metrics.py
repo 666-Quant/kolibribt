@@ -259,6 +259,25 @@ def monthly_returns(day_eq: Any, day_labels: Sequence[str] | None = None):
     eq = np.asarray(day_eq, dtype=np.float64).reshape(-1)
     if len(eq) != len(day_labels):
         raise ValueError("day_labels must match day_eq length")
+    if _use_rust() and hasattr(_rust, "metric_monthly_returns") and len(eq) > 0:
+        try:
+            mids = np.asarray(day_labels, dtype="datetime64[M]").astype(np.int64)
+            if mids.shape[0] == len(eq):
+                rets = _rust.metric_monthly_returns(eq, mids)
+                if rets is not None:
+                    starts = np.concatenate(([0], np.flatnonzero(mids[1:] != mids[:-1]) + 1))
+                    out = [
+                        {"month": str(day_labels[int(sidx)])[:7], "return_pct": round(float(rv), 4)}
+                        for sidx, rv in zip(starts.tolist(), rets.tolist())
+                    ]
+                    try:
+                        import pandas as pd
+
+                        return pd.DataFrame(out)
+                    except Exception:  # pragma: no cover - pandas optional
+                        return out
+        except Exception:
+            pass
     months: list[str] = []
     out: list[dict[str, Any]] = []
     prev_end = 1.0
@@ -291,6 +310,28 @@ def drawdowns_table(day_eq: Any, day_labels: Sequence[str] | None = None) -> lis
     n = len(eq)
     if n == 0:
         return []
+    if _use_rust() and hasattr(_rust, "metric_drawdown_episodes"):
+        ep = _rust.metric_drawdown_episodes(eq)
+        if ep is not None:
+            pi, ti, ri, dp, ld = ep
+            out: list[dict[str, Any]] = []
+            labels_ok = day_labels is not None and len(day_labels) == n
+            for a, b, c, d, e in zip(pi.tolist(), ti.tolist(), ri.tolist(), dp.tolist(), ld.tolist()):
+                row: dict[str, Any] = {
+                    "peak_idx": int(a),
+                    "trough_idx": int(b),
+                    "recovery_idx": int(c) if c >= 0 else None,
+                    "depth_pct": round(float(d), 4),
+                    "length_days": int(e),
+                    "recovered": c >= 0,
+                }
+                if labels_ok:
+                    row["peak"] = str(day_labels[int(a)])
+                    row["trough"] = str(day_labels[int(b)])
+                    row["recovery"] = str(day_labels[int(c)]) if c >= 0 else None
+                out.append(row)
+            out.sort(key=lambda r: r["depth_pct"], reverse=True)
+            return out
     peak = np.maximum.accumulate(eq)
     out: list[dict[str, Any]] = []
     i = 1

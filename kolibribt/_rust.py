@@ -169,6 +169,12 @@ def _configure(lib: ctypes.CDLL) -> None:
             sz, vp, vp, vp,
         ]
         lib.kbt_simulate_quotes.restype = None
+        if hasattr(lib, "kbt_l2_features"):
+            lib.kbt_l2_features.argtypes = [
+                vp, vp, vp, vp, sz, sz, f64, vp, vp, ctypes.c_int32, sz,
+                vp, vp, vp, vp, vp, vp, vp, vp, vp, vp,
+            ]
+            lib.kbt_l2_features.restype = None
     if hasattr(lib, "kbt_bs_price"):
         lib.kbt_bs_price.argtypes = [sz, vp, vp, vp, vp, vp, vp, vp, vp]
         lib.kbt_bs_price.restype = None
@@ -232,6 +238,9 @@ def _configure(lib: ctypes.CDLL) -> None:
         lib.kbt_io_col_ptr.restype = vp
         lib.kbt_io_table_free.argtypes = [vp]
         lib.kbt_io_table_free.restype = None
+        if hasattr(lib, "kbt_io_open_proj"):
+            lib.kbt_io_open_proj.argtypes = [ctypes.c_char_p, ctypes.c_int, vp, vp, sz]
+            lib.kbt_io_open_proj.restype = vp
 
     if hasattr(lib, "kbt_prepare_blocks"):
         lib.kbt_prepare_blocks.argtypes = [vp, vp, sz, sz, vp, vp]
@@ -244,6 +253,12 @@ def _configure(lib: ctypes.CDLL) -> None:
             sz, sz, vp, vp, vp, vp, vp, f64, f64, f64, vp, vp,
         ]
         lib.kbt_options_model_prices.restype = None
+    if hasattr(lib, "kbt_options_prepare_premiums"):
+        lib.kbt_options_prepare_premiums.argtypes = [sz, sz] + [vp] * 8 + [sz]
+        lib.kbt_options_prepare_premiums.restype = ctypes.c_int32
+    if hasattr(lib, "kbt_options_expiry_payoff"):
+        lib.kbt_options_expiry_payoff.argtypes = [sz, vp, sz, vp, vp, vp, vp, vp, vp, ctypes.c_int32, vp]
+        lib.kbt_options_expiry_payoff.restype = ctypes.c_int32
 
     if hasattr(lib, "kbt_trading_day_chicago"):
         lib.kbt_trading_day_chicago.argtypes = [vp, sz, ctypes.c_int64, vp, vp, vp, vp]
@@ -254,6 +269,47 @@ def _configure(lib: ctypes.CDLL) -> None:
         lib.kbt_pack_bits.restype = None
         lib.kbt_bits_from_indices.argtypes = [vp, sz, sz, vp]
         lib.kbt_bits_from_indices.restype = None
+    if hasattr(lib, "kbt_count_bits"):
+        lib.kbt_count_bits.argtypes = [vp, sz]
+        lib.kbt_count_bits.restype = ctypes.c_uint64
+    for _scan_name in ("kbt_scan_indices_f64", "kbt_scan_indices_f32"):
+        if hasattr(lib, _scan_name):
+            getattr(lib, _scan_name).argtypes = [vp, sz, f64, ctypes.c_int32, vp, vp, vp]
+            getattr(lib, _scan_name).restype = None
+    for _scan_name in ("kbt_scan_indices_f64", "kbt_scan_indices_f32"):
+        if hasattr(lib, _scan_name):
+            getattr(lib, _scan_name).argtypes = [vp, sz, f64, ctypes.c_int32, vp, vp, vp]
+            getattr(lib, _scan_name).restype = None
+    for _nm in ("kbt_scan_indices_count_f64", "kbt_scan_indices_count_f32"):
+        if hasattr(lib, _nm):
+            getattr(lib, _nm).argtypes = [vp, sz, f64, ctypes.c_int32, vp]
+            getattr(lib, _nm).restype = None
+    for _nm in ("kbt_scan_indices_fill_f64", "kbt_scan_indices_fill_f32"):
+        if hasattr(lib, _nm):
+            getattr(lib, _nm).argtypes = [vp, sz, f64, ctypes.c_int32, vp, vp]
+            getattr(lib, _nm).restype = None
+    if hasattr(lib, "kbt_prepare_signal_indices_count"):
+        lib.kbt_prepare_signal_indices_count.argtypes = [vp, vp, vp, vp, sz, vp]
+        lib.kbt_prepare_signal_indices_count.restype = None
+    if hasattr(lib, "kbt_prepare_signal_indices_fill"):
+        lib.kbt_prepare_signal_indices_fill.argtypes = [vp, vp, vp, vp, sz, vp, vp, vp, vp]
+        lib.kbt_prepare_signal_indices_fill.restype = None
+    if hasattr(lib, "kbt_prepare_signal_indices"):
+        lib.kbt_prepare_signal_indices.argtypes = [vp, vp, vp, vp, sz] + [vp] * 5
+        lib.kbt_prepare_signal_indices.restype = None
+    if hasattr(lib, "kbt_prepare_signal_bits"):
+        lib.kbt_prepare_signal_bits.argtypes = [vp, vp, vp, vp, sz] + [vp] * 4
+        lib.kbt_prepare_signal_bits.restype = None
+    for _bs_name in ("kbt_bitsets_symmetric_f64", "kbt_bitsets_symmetric_f32"):
+        if hasattr(lib, _bs_name):
+            getattr(lib, _bs_name).argtypes = [vp, sz, vp, sz, vp, vp]
+            getattr(lib, _bs_name).restype = None
+    if hasattr(lib, "kbt_metric_monthly_returns"):
+        lib.kbt_metric_monthly_returns.argtypes = [vp, sz, vp, vp]
+        lib.kbt_metric_monthly_returns.restype = sz
+    if hasattr(lib, "kbt_metric_drawdown_episodes"):
+        lib.kbt_metric_drawdown_episodes.argtypes = [vp, sz] + [vp] * 5
+        lib.kbt_metric_drawdown_episodes.restype = sz
 
 def io_parquet_available() -> bool:
     lib = load_library()
@@ -949,6 +1005,92 @@ def options_model_prices(spot, strikes, is_call, vols, expiries, rate, dividend,
     return out
 
 
+def options_prepare_premiums(series_list, spot, strikes, is_call, expiries):
+    """Broadcast/validate explicit premiums and settle expiry intrinsics in Rust."""
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_options_prepare_premiums"):
+        return None
+    s = np.ascontiguousarray(np.asarray(spot, dtype=np.float64).reshape(-1))
+    n = int(s.shape[0])
+    n_legs = len(series_list)
+    arrays = []
+    for a in series_list:
+        arr = np.asarray(a, dtype=np.float64)
+        if arr.ndim == 0:
+            arr = np.ascontiguousarray(arr.reshape(1))
+        elif arr.ndim == 1 and arr.shape[0] in (1, n):
+            arr = np.ascontiguousarray(arr)
+        else:
+            raise ValueError("premiums must be one series per leg")
+        arrays.append(arr)
+    ptrs = [int(a.ctypes.data) for a in arrays]
+    lens = [int(a.shape[0]) for a in arrays]
+    ptr_arr = (ctypes.c_void_p * n_legs)(*ptrs) if n_legs else None
+    len_arr = (ctypes.c_size_t * n_legs)(*lens) if n_legs else None
+    k = np.ascontiguousarray(np.asarray(strikes, dtype=np.float64).reshape(-1))
+    ic = np.ascontiguousarray(np.asarray(is_call, dtype=np.uint8).reshape(-1))
+    ex = np.ascontiguousarray(np.asarray(expiries, dtype=np.int64).reshape(-1))
+    out = np.empty((n_legs, n), dtype=np.float64)
+    err = ctypes.create_string_buffer(1024)
+    rc = lib.kbt_options_prepare_premiums(
+        n_legs, n,
+        ctypes.cast(ptr_arr, ctypes.c_void_p) if ptr_arr is not None else 0,
+        ctypes.cast(len_arr, ctypes.c_void_p) if len_arr is not None else 0,
+        s.ctypes.data, k.ctypes.data, ic.ctypes.data, ex.ctypes.data,
+        out.ctypes.data, err, len(err),
+    )
+    if rc != 0:
+        raise ValueError(err.value.decode("utf-8", "replace") or "premium preparation failed")
+    return out
+
+
+def options_expiry_payoff(spot, legs_strikes, legs_is_call, legs_qty, legs_mult, prem_series=None):
+    """Native expiry payoff (returns None if native kernel unavailable)."""
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_options_expiry_payoff"):
+        return None
+    s = np.ascontiguousarray(np.asarray(spot, dtype=np.float64).reshape(-1))
+    n_spot = int(s.shape[0])
+    k = np.ascontiguousarray(np.asarray(legs_strikes, dtype=np.float64).reshape(-1))
+    n_legs = int(k.shape[0])
+    ic = np.ascontiguousarray(np.asarray(legs_is_call, dtype=np.uint8).reshape(-1))
+    q = np.ascontiguousarray(np.asarray(legs_qty, dtype=np.float64).reshape(-1))
+    m = np.ascontiguousarray(np.asarray(legs_mult, dtype=np.float64).reshape(-1))
+    out = np.empty(n_spot, dtype=np.float64)
+    if prem_series is None:
+        rc = lib.kbt_options_expiry_payoff(
+            n_spot, s.ctypes.data, n_legs, k.ctypes.data, ic.ctypes.data,
+            q.ctypes.data, m.ctypes.data, 0, 0, 0, out.ctypes.data,
+        )
+        if rc != 0:
+            return None
+        return out
+    arrays = []
+    for a in prem_series:
+        arr = np.asarray(a, dtype=np.float64)
+        if arr.ndim == 0:
+            arr = np.ascontiguousarray(arr.reshape(1))
+        elif arr.ndim == 1 and arr.shape[0] in (1, n_spot):
+            arr = np.ascontiguousarray(arr)
+        else:
+            return None
+        arrays.append(arr)
+    ptrs = [int(a.ctypes.data) for a in arrays]
+    lens = [int(a.shape[0]) for a in arrays]
+    ptr_arr = (ctypes.c_void_p * n_legs)(*ptrs) if n_legs else None
+    len_arr = (ctypes.c_size_t * n_legs)(*lens) if n_legs else None
+    rc = lib.kbt_options_expiry_payoff(
+        n_spot, s.ctypes.data, n_legs, k.ctypes.data, ic.ctypes.data,
+        q.ctypes.data, m.ctypes.data,
+        ctypes.cast(ptr_arr, ctypes.c_void_p) if ptr_arr is not None else 0,
+        ctypes.cast(len_arr, ctypes.c_void_p) if len_arr is not None else 0,
+        1, out.ctypes.data,
+    )
+    if rc != 0:
+        return None
+    return out
+
+
 def trading_day_chicago(ts: np.ndarray, roll_hour: int):
     lib = load_library()
     if lib is None or not hasattr(lib, "kbt_trading_day_chicago"):
@@ -989,6 +1131,149 @@ def bits_from_indices(idx, n: int) -> np.ndarray | None:
     return words
 
 
+def count_bits(bits: np.ndarray) -> int | None:
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_count_bits"):
+        return None
+    b = _u64_contig(bits)
+    return int(lib.kbt_count_bits(b.ctypes.data if b.size else 0, int(b.shape[0])))
+
+
+def _scan_indices(a, thr: float, op: int):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_scan_indices_count_f64"):
+        return None
+    arr = np.ascontiguousarray(np.asarray(a).reshape(-1))
+    n = int(arr.shape[0])
+    is_f32 = arr.dtype == np.float32
+    if not is_f32:
+        arr = np.ascontiguousarray(arr, dtype=np.float64)
+    data = arr.ctypes.data
+    counts = np.empty(2, dtype=np.int64)
+    cfn = lib.kbt_scan_indices_count_f32 if is_f32 else lib.kbt_scan_indices_count_f64
+    ffn = lib.kbt_scan_indices_fill_f32 if is_f32 else lib.kbt_scan_indices_fill_f64
+    cfn(data, n, float(thr), int(op), counts.ctypes.data)
+    ca = int(counts[0]); cb = int(counts[1])
+    out_a = np.empty(ca, dtype=np.int64)
+    out_b = np.empty(cb, dtype=np.int64) if op == 2 else None
+    if ca or cb:
+        ffn(data, n, float(thr), int(op),
+            out_a.ctypes.data if ca else 0,
+            out_b.ctypes.data if (out_b is not None and cb) else 0)
+    return out_a, out_b
+
+
+def scan_gt(a, thr: float) -> np.ndarray | None:
+    r = _scan_indices(a, thr, 0)
+    return None if r is None else r[0]
+
+
+def scan_lt(a, thr: float) -> np.ndarray | None:
+    r = _scan_indices(a, thr, 1)
+    return None if r is None else r[0]
+
+
+def scan_symmetric_indices(a, thr: float):
+    r = _scan_indices(a, thr, 2)
+    return None if r is None else (r[0], r[1])
+
+
+def prepare_signal_indices(le, lx, se, sx):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_prepare_signal_indices_count"):
+        return None
+    a = [np.ascontiguousarray(np.asarray(x, dtype=np.bool_).reshape(-1)).view(np.uint8) for x in (le, lx, se, sx)]
+    n = int(a[0].shape[0])
+    if any(x.shape[0] != n for x in a):
+        raise ValueError("all signal arrays must have the same length")
+    counts = np.empty(4, dtype=np.int64)
+    lib.kbt_prepare_signal_indices_count(
+        a[0].ctypes.data, a[1].ctypes.data, a[2].ctypes.data, a[3].ctypes.data,
+        n, counts.ctypes.data,
+    )
+    cs = [int(c) for c in counts]
+    outs = [np.empty(c, dtype=np.int64) for c in cs]
+    if any(cs):
+        lib.kbt_prepare_signal_indices_fill(
+            a[0].ctypes.data, a[1].ctypes.data, a[2].ctypes.data, a[3].ctypes.data, n,
+            outs[0].ctypes.data if cs[0] else 0,
+            outs[1].ctypes.data if cs[1] else 0,
+            outs[2].ctypes.data if cs[2] else 0,
+            outs[3].ctypes.data if cs[3] else 0,
+        )
+    return tuple(outs)
+
+
+def prepare_signal_bits(le, lx, se, sx):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_prepare_signal_bits"):
+        return None
+    a = [np.ascontiguousarray(np.asarray(x, dtype=np.bool_).reshape(-1)).view(np.uint8) for x in (le, lx, se, sx)]
+    n = int(a[0].shape[0])
+    if any(x.shape[0] != n for x in a):
+        raise ValueError("all signal arrays must have the same length")
+    nw = (n + 63) // 64
+    outs = [np.zeros(nw, dtype=np.uint64) for _ in range(4)]
+    if nw > 0:
+        lib.kbt_prepare_signal_bits(
+            a[0].ctypes.data, a[1].ctypes.data, a[2].ctypes.data, a[3].ctypes.data, n,
+            outs[0].ctypes.data, outs[1].ctypes.data, outs[2].ctypes.data, outs[3].ctypes.data,
+        )
+    return tuple(outs)
+
+
+def bitsets_symmetric(feature: np.ndarray, thresholds) -> tuple[np.ndarray, np.ndarray] | None:
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_bitsets_symmetric_f64"):
+        return None
+    f = np.ascontiguousarray(np.asarray(feature).reshape(-1))
+    n = int(f.shape[0])
+    thrs = np.ascontiguousarray(np.asarray([float(t) for t in thresholds], dtype=np.float64))
+    m = int(thrs.shape[0])
+    nw = (n + 63) // 64
+    out_l = np.zeros((m, nw), dtype=np.uint64)
+    out_s = np.zeros((m, nw), dtype=np.uint64)
+    if m == 0 or n == 0:
+        return out_l, out_s
+    if f.dtype == np.float32:
+        lib.kbt_bitsets_symmetric_f32(f.ctypes.data, n, thrs.ctypes.data, m, out_l.ctypes.data, out_s.ctypes.data)
+    else:
+        f = np.ascontiguousarray(f, dtype=np.float64)
+        lib.kbt_bitsets_symmetric_f64(f.ctypes.data, n, thrs.ctypes.data, m, out_l.ctypes.data, out_s.ctypes.data)
+    return out_l, out_s
+
+
+def metric_monthly_returns(eq, month_ids: np.ndarray) -> np.ndarray | None:
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_metric_monthly_returns"):
+        return None
+    a = _f64(eq)
+    ids = np.ascontiguousarray(np.asarray(month_ids, dtype=np.int64).reshape(-1))
+    n = int(a.shape[0])
+    if ids.shape[0] != n:
+        raise ValueError("month ids must match equity length")
+    out = np.empty(max(1, n), dtype=np.float64)
+    k = int(lib.kbt_metric_monthly_returns(a.ctypes.data, n, ids.ctypes.data, out.ctypes.data)) if n else 0
+    return out[:k].copy()
+
+
+def metric_drawdown_episodes(eq):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_metric_drawdown_episodes"):
+        return None
+    a = _f64(eq)
+    n = int(a.shape[0])
+    if n == 0:
+        return (np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64),
+                np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float64), np.empty(0, dtype=np.int64))
+    pi = np.empty(n, dtype=np.int64); ti = np.empty(n, dtype=np.int64)
+    ri = np.empty(n, dtype=np.int64); dp = np.empty(n, dtype=np.float64)
+    ld = np.empty(n, dtype=np.int64)
+    k = int(lib.kbt_metric_drawdown_episodes(
+        a.ctypes.data, n, pi.ctypes.data, ti.ctypes.data, ri.ctypes.data, dp.ctypes.data, ld.ctypes.data))
+    return pi[:k].copy(), ti[:k].copy(), ri[:k].copy(), dp[:k].copy(), ld[:k].copy()
+
+
 def io_csv_available() -> bool:
     lib = load_library()
     return lib is not None and hasattr(lib, "kbt_io_csv_to_bin")
@@ -1027,6 +1312,9 @@ def _configure_validation(lib: ctypes.CDLL) -> None:
     lib.kbt_val_dsr.argtypes = [vp, sz, i64, f64, f64, f64, ctypes.c_int32, ctypes.c_int32, vp]
     lib.kbt_val_monte_carlo.argtypes = [vp, sz, sz, sz, ctypes.c_uint64, sz, vp, vp]
     lib.kbt_val_pbo.argtypes = [vp, sz, sz, i64, sz, sz, sz, ctypes.c_uint64, vp]
+    if hasattr(lib, "kbt_val_column_sharpes"):
+        lib.kbt_val_column_sharpes.argtypes = [vp, sz, sz, vp]
+        lib.kbt_val_column_sharpes.restype = None
     for n in ("kbt_val_expected_max_sharpe", "kbt_val_dsr", "kbt_val_monte_carlo", "kbt_val_pbo"):
         getattr(lib, n).restype = None
 
@@ -1072,6 +1360,17 @@ def val_monte_carlo(rets, n_paths, block_days, seed, sample_paths=0):
         int(samples.ctypes.data) if samples is not None else 0,
     )
     return stats, samples
+
+
+def val_column_sharpes(mat):
+    lib = _val_lib()
+    if not hasattr(lib, "kbt_val_column_sharpes"):
+        return None
+    a = np.ascontiguousarray(np.asarray(mat, dtype=np.float64))
+    t, n = a.shape
+    out = np.empty(n, dtype=np.float64)
+    lib.kbt_val_column_sharpes(a.ctypes.data, t, n, out.ctypes.data)
+    return out
 
 
 def val_pbo(mat, n_splits, purge_days, embargo_days, max_combos, seed):
@@ -1342,6 +1641,9 @@ def scan_symmetric(feature: np.ndarray, threshold: float) -> tuple[np.ndarray, n
 
 
 def _cnt_bits(bits: np.ndarray) -> int:
+    fast = count_bits(bits)
+    if fast is not None:
+        return fast
     raw = np.ascontiguousarray(bits).view(np.uint8)
     return int(np.unpackbits(raw).sum())
 
@@ -1694,6 +1996,48 @@ def simulate_advanced(
         "max_drawdown_pct": float(dd.value),
         "max_drawdown_duration_bars": int(dur.value),
     }
+
+
+def tick_l2_features(bid_px, bid_sz, ask_px, ask_sz, tick_size, trade_size=None, trade_side=None, window=100):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_l2_features"):
+        return None
+    bpx = np.ascontiguousarray(np.asarray(bid_px, dtype=np.float64))
+    bsz = np.ascontiguousarray(np.asarray(bid_sz, dtype=np.float64))
+    apx = np.ascontiguousarray(np.asarray(ask_px, dtype=np.float64))
+    asz = np.ascontiguousarray(np.asarray(ask_sz, dtype=np.float64))
+    n, levels = bpx.shape
+    has_trade = trade_size is not None and trade_side is not None
+    tsz = tside = None
+    if has_trade:
+        if int(window) < 1:
+            raise ValueError("window must be >= 1")
+        tsz = np.ascontiguousarray(np.asarray(trade_size, dtype=np.float64).reshape(-1))
+        tside = np.ascontiguousarray(np.asarray(trade_side, dtype=np.float64).reshape(-1))
+        if tsz.shape[0] != n or tside.shape[0] != n:
+            raise ValueError("all input arrays must have the same length")
+    outs = {k: np.empty(n, dtype=np.float64) for k in (
+        "mid", "microprice", "microprice_dev", "spread", "spread_ticks",
+        "obi", "depth_imbalance", "ofi",
+    )}
+    if has_trade:
+        outs["trade_imbalance"] = np.empty(n, dtype=np.float64)
+        outs["cum_delta"] = np.empty(n, dtype=np.float64)
+    tfi_ptr = outs["trade_imbalance"].ctypes.data if has_trade else 0
+    delta_ptr = outs["cum_delta"].ctypes.data if has_trade else 0
+    lib.kbt_l2_features(
+        bpx.ctypes.data, bsz.ctypes.data, apx.ctypes.data, asz.ctypes.data,
+        n, levels, float(tick_size),
+        int(tsz.ctypes.data) if has_trade else 0,
+        int(tside.ctypes.data) if has_trade else 0,
+        1 if has_trade else 0, int(window),
+        outs["mid"].ctypes.data, outs["microprice"].ctypes.data,
+        outs["microprice_dev"].ctypes.data, outs["spread"].ctypes.data,
+        outs["spread_ticks"].ctypes.data, outs["obi"].ctypes.data,
+        outs["depth_imbalance"].ctypes.data, outs["ofi"].ctypes.data,
+        tfi_ptr, delta_ptr,
+    )
+    return outs
 
 
 def tick_opt_available() -> bool:
@@ -2185,16 +2529,33 @@ def _io_new_available(lib: ctypes.CDLL) -> bool:
     return hasattr(lib, "kbt_io_open")
 
 
-def io_table_to_arrays(path: str, fmt: str):
+def io_table_to_arrays(path: str, fmt: str, columns=None):
     """Read CSV/Parquet/Feather into NumPy arrays.
 
     Uses Rust-owned typed columns when available and returns zero-copy views
-    whose lifetime is tied to the Rust table handle. Falls back to the packed
+    whose lifetime is tied to the Rust table handle. When ``columns`` is
+    provided the projection is pushed into the Rust reader (Parquet/Feather
+    column projection, CSV selective parsing). Falls back to the packed
     binary transport when running against an older native library.
     """
     lib = load_library()
+    want = None if columns is None else list(dict.fromkeys(str(c) for c in columns))
     if fmt in _FMT_CODE and lib is not None and _io_new_available(lib):
-        handle = lib.kbt_io_open(str(path).encode("utf-8"), _FMT_CODE[fmt])
+        projected = False
+        pb = str(path).encode("utf-8")
+        if want is not None and hasattr(lib, "kbt_io_open_proj"):
+            enc = [w.encode("utf-8") for w in want]
+            if enc:
+                names_arr = (ctypes.c_char_p * len(enc))(*enc)
+                lens_arr = (ctypes.c_size_t * len(enc))(*[len(e) for e in enc])
+                names_ptr = ctypes.cast(names_arr, ctypes.c_void_p)
+                lens_ptr = ctypes.cast(lens_arr, ctypes.c_void_p)
+            else:
+                names_ptr = lens_ptr = 0
+            handle = lib.kbt_io_open_proj(pb, _FMT_CODE[fmt], names_ptr, lens_ptr, len(enc))
+            projected = True
+        else:
+            handle = lib.kbt_io_open(pb, _FMT_CODE[fmt])
         if not handle:
             raise ValueError(f"Rust binary {fmt} read failed")
         owner = _IoOwner(lib, handle)
@@ -2220,6 +2581,8 @@ def io_table_to_arrays(path: str, fmt: str):
                     out[name] = _owned_view(ptr, n, np.float64, owner)
         except Exception:
             raise
+        if want is not None and not projected:
+            out = {k: v for k, v in out.items() if k in want}
         return out
     import json
     fn_name = _FMT_FN.get(fmt)

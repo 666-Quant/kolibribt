@@ -4,6 +4,7 @@ use arrow_array::{Array, BooleanArray, Float32Array, Float64Array, Int32Array, I
     TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
     TimestampSecondArray, UInt32Array, UInt64Array};
 use arrow_schema::Field;
+use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use arrow_ipc::reader::FileReader;
 use std::ffi::CStr;
@@ -164,11 +165,36 @@ fn single_batch_table(fields: &[Field], batch: &arrow_array::RecordBatch) -> Opt
     Some(tbl)
 }
 
+fn projection_indices(fields: &[Field], wanted: &[String]) -> Vec<usize> {
+    fields.iter().enumerate()
+        .filter(|(_, f)| wanted.iter().any(|w| w == f.name()))
+        .map(|(i, _)| i)
+        .collect()
+}
+
 pub fn read_parquet_table(path: &str) -> Result<IoTable, String> {
+    read_parquet_table_proj(path, None)
+}
+
+pub fn read_parquet_table_proj(path: &str, wanted: Option<&[String]>) -> Result<IoTable, String> {
     let file = File::open(path).map_err(|e| format!("open: {e}"))?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file).map_err(|e| format!("parquet: {e}"))?;
-    let fields: Vec<Field> = builder.schema().fields().iter().map(|f| f.as_ref().clone()).collect();
+    let all_fields: Vec<Field> = builder.schema().fields().iter().map(|f| f.as_ref().clone()).collect();
+    let indices: Vec<usize> = match wanted {
+        None => (0..all_fields.len()).collect(),
+        Some(names) => projection_indices(&all_fields, names),
+    };
+    if indices.is_empty() {
+        return Ok(IoTable::new());
+    }
+    let fields: Vec<Field> = indices.iter().map(|&i| all_fields[i].clone()).collect();
     let nrows = builder.metadata().file_metadata().num_rows().max(0) as usize;
+    let builder = if indices.len() == all_fields.len() {
+        builder
+    } else {
+        let mask = ProjectionMask::roots(builder.parquet_schema(), indices.iter().copied());
+        builder.with_projection(mask)
+    };
     let reader = if nrows > 0 {
         builder.with_batch_size(nrows).build().map_err(|e| format!("reader: {e}"))?
     } else {
@@ -188,9 +214,27 @@ pub fn read_parquet_table(path: &str) -> Result<IoTable, String> {
 }
 
 pub fn read_feather_table(path: &str) -> Result<IoTable, String> {
+    read_feather_table_proj(path, None)
+}
+
+pub fn read_feather_table_proj(path: &str, wanted: Option<&[String]>) -> Result<IoTable, String> {
+    let file0 = File::open(path).map_err(|e| format!("open: {e}"))?;
+    let reader0 = FileReader::try_new(file0, None).map_err(|e| format!("ipc: {e}"))?;
+    let all_fields: Vec<Field> = reader0.schema().fields().iter().map(|f| f.as_ref().clone()).collect();
+    let indices: Vec<usize> = match wanted {
+        None => (0..all_fields.len()).collect(),
+        Some(names) => projection_indices(&all_fields, names),
+    };
+    if indices.is_empty() {
+        return Ok(IoTable::new());
+    }
+    let fields: Vec<Field> = indices.iter().map(|&i| all_fields[i].clone()).collect();
     let file = File::open(path).map_err(|e| format!("open: {e}"))?;
-    let reader = FileReader::try_new(file, None).map_err(|e| format!("ipc: {e}"))?;
-    let fields: Vec<Field> = reader.schema().fields().iter().map(|f| f.as_ref().clone()).collect();
+    let reader = if wanted.is_some() && indices.len() != all_fields.len() {
+        FileReader::try_new(file, Some(indices)).map_err(|e| format!("ipc: {e}"))?
+    } else {
+        FileReader::try_new(file, None).map_err(|e| format!("ipc: {e}"))?
+    };
     let mut batches: Vec<arrow_array::RecordBatch> = Vec::new();
     for b in reader {
         batches.push(b.map_err(|e| format!("batch: {e}"))?);

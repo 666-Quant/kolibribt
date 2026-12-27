@@ -9,18 +9,18 @@ C ABI shared library (`kolibribt/_native/libkolibribt_core.so|dylib|dll`).
 | Module | Contents |
 |---|---|
 | `rust/src/lib.rs` | bar bitset scan, fast simulator, parallel threshold sweep, advanced bar kernel (trailing/breakeven/time/partial/sizing/limit-stop) |
-| `rust/src/tick.rs` | microprice, spread, OBI, depth imbalance, OFI, trade-flow imbalance, trade delta, depth VWAP, tick/quote & L2 depth-sweep simulators |
+| `rust/src/tick.rs` | microprice, spread, OBI, depth imbalance, OFI, trade-flow imbalance, trade delta, depth VWAP, single-call fused `kbt_l2_features` bundle, tick/quote & L2 depth-sweep simulators |
 | `rust/src/indicators.rs` | technical indicators: shift/diff/change, rolling mean/std/min/max, zscore, ema/wma/rsi, true range/ATR, VWAP, Bollinger, cross, clip |
-| `rust/src/metrics.rs` | daily returns, Sharpe/Sortino/Calmar, drawdown/duration, profit factor, trade & distribution stats, alpha/beta |
+| `rust/src/metrics.rs` | daily returns, Sharpe/Sortino/Calmar, drawdown/duration, profit factor, trade & distribution stats, alpha/beta, monthly return grouping, drawdown episode extraction |
 | `rust/src/io_parquet.rs` | pure-Rust Parquet reader (arrow-rs; numeric/bool/timestamp columns) |
 | `rust/src/io_csv.rs` | pure-Rust CSV parser (numeric/ts columns -> JSON arrays) |
-| `rust/src/validation.rs` | expected max Sharpe, Deflated Sharpe, PBO/CSCV, block-bootstrap Monte Carlo |
+| `rust/src/validation.rs` | expected max Sharpe, Deflated Sharpe, PBO/CSCV, block-bootstrap Monte Carlo, per-trial column Sharpes |
 | `rust/src/strategy.rs` | single-symbol, multi-symbol portfolio and parallel walk-forward orchestration: rule strings -> bitsets -> advanced kernel (C ABI, Rust-managed result buffers) |
 | `rust/src/simd.rs` | runtime-dispatched AVX2 kernels (rules, metrics, indicators, tick, options marks) with scalar fallbacks |
 | `rust/src/trading.rs` | CME/Chicago DST-aware trading-day grouping from epoch-ns timestamps (parity-tested against pandas) |
-| `rust/src/io_csv.rs`, `io_parquet.rs`, `io_bin.rs` | streaming CSV/Parquet/Feather readers and Rust-owned column handles for zero-copy NumPy views |
+| `rust/src/io_csv.rs`, `io_parquet.rs`, `io_bin.rs` | streaming CSV/Parquet/Feather readers, column-projection pushdown (`kbt_io_open_proj`) and Rust-owned column handles for zero-copy NumPy views |
 | `rust/src/rules.rs` | safe rule DSL parser/validator/evaluator (float64 arrays, functions/indicators, bitset output) |
-| `rust/src/options.rs` | Black-Scholes price/greeks (cancellation-safe OTM/parity), bracketed Newton implied volatility, multi-leg options backtester |
+| `rust/src/options.rs` | Black-Scholes price/greeks (cancellation-safe OTM/parity), bracketed Newton implied volatility, explicit premium preparation/settlement, expiry payoff, multi-leg options backtester |
 | `rust/src/bin/kolibri_rs.rs` | pure-Rust CLI: `bench`, `run <csv> <spec.json>`, `sweep <csv> <spec.json>` |
 
 The Rust core is the only backend (`KOLIBRIBT_BACKEND=rust` or `auto`). The
@@ -76,10 +76,21 @@ can be reproduced with the command in the repo root.
   into a Rust worker pool (cached per-symbol blocks/static rule bitsets,
   zero-copy result handle).
 - `kbt_prepare_blocks`, `kbt_metric_stats_bundle`, `kbt_right_mask_s`,
-  `kbt_options_model_prices`, `kbt_trading_day_chicago`, `kbt_pack_bits` and
-  `kbt_bits_from_indices` remove remaining hot Python loops while preserving
-  parity-tested semantics; `Result.trades()` uses a vectorised columnar pandas
-  frame path.
+  `kbt_options_model_prices`, `kbt_options_prepare_premiums`,
+  `kbt_options_expiry_payoff`, `kbt_trading_day_chicago`,
+  `kbt_metric_monthly_returns`, `kbt_metric_drawdown_episodes`,
+  `kbt_val_column_sharpes`, `kbt_pack_bits`, `kbt_bits_from_indices` and
+  `kbt_count_bits` remove remaining hot Python loops while preserving
+  parity-tested semantics.
+- `kbt_io_open_proj` pushes column selection into Parquet/Feather readers and
+  the CSV parser; `kbt_l2_features` computes the whole L2 feature bundle in one
+  call.
+- AVX2 two-pass dense index scans (`kbt_scan_indices_count_*` /
+  `kbt_scan_indices_fill_*`), `kbt_bitsets_symmetric_f64/f32` and
+  `kbt_prepare_signal_bits` / `_indices_*` use exact-size output allocation;
+  `Result.trades()`, `TickResult.trades()` and `OptionResult.trades()` build
+  columnar pandas frames (and fast list rows) directly from result arrays, with
+  lazy option-trade row materialisation.
 
 ## Native benchmark snapshot
 

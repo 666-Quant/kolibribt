@@ -55,7 +55,7 @@ The native Rust core runs the same semantics across bar, tick/L2 and options eng
 
 - **Fast sweeps:** batch threshold sweeps over millions of bars with a Rust thread pool.
 - **SIMD kernels:** runtime-dispatched AVX2 paths for rule comparisons/arithmetic, metrics, indicators, tick features and dense options marks (scalar fallback on non-AVX2 CPUs).
-- **Zero-copy IO:** streaming Rust CSV/Parquet/Feather readers expose Rust-owned column buffers directly as NumPy views, avoiding intermediate packed buffers and Python copies.
+- **Zero-copy IO:** streaming Rust CSV/Parquet/Feather readers expose Rust-owned column buffers directly as NumPy views, avoiding intermediate packed buffers and Python copies; column projection pushdown skips unrequested Parquet/Feather columns and CSV fields.
 - **Rust orchestration:** multi-symbol portfolios, single/multi-symbol generic sweeps, random sweeps and parallel walk-forward optimisation run their outer symbol/window/combo loops in Rust, with cached static rule bitsets and zero-copy result arrays.
 - **Rust trading-day grouping:** CME/Chicago DST-aware day buckets from epoch-ns timestamps without pandas on the default path (parity-tested against pandas).
 - **Rust-only engine:** bar, tick/L2, options, indicators, rules, metrics, validation and IO share one C ABI library.
@@ -192,7 +192,7 @@ results = kbt.sweep_thresholds(
 
 For `float32` features the threshold is rounded to `float32` before comparison. The threshold sweep runs inside the Rust thread pool (`sweep_thresholds(..., workers=N)`); general `Strategy.sweep` uses a Python `ThreadPoolExecutor` around Rust runs, with the threshold template routed through the batch sweep.
 
-Low-level primitives exported by the package include `scan_gt`, `scan_lt`, `scan_symmetric`, `prepare_signals_fast`, `prepare_blocks`, `simulate_fast_bits`, `to_bits`, `bits_from_indices`, `bitsets_symmetric` and `run_threshold`. The public `scan_*` helpers are NumPy index helpers; the Rust core exposes AVX2/scalar bitset scans through `_rust.scan_symmetric` and the batch sweep kernels.
+Low-level primitives exported by the package include `scan_gt`, `scan_lt`, `scan_symmetric`, `prepare_signals_fast`, `prepare_blocks`, `simulate_fast_bits`, `to_bits`, `bits_from_indices`, `bitsets_symmetric` and `run_threshold`. The dense index scans (`scan_*`, `prepare_signals_fast`) use two-pass exact-allocation AVX2 Rust kernels with NumPy fallbacks; `_rust.scan_symmetric`, bitset packers and the batch sweep kernels are Rust/AVX2-backed as well.
 
 ---
 
@@ -437,6 +437,35 @@ bitsets, zero-copy results), removes dead/duplicate premium copies in
 and moves boolean-mask bitset packing/indexing into Rust (AVX2 pack, scalar
 fallback).
 
+Fourth pass (measured against commit `7cdca9d`, same machine; synthetic timing data):
+
+| workload | before | after | speedup |
+| --- | ---: | ---: | ---: |
+| L2 feature bundle (200k × 5 levels + trades) | 28.8 ms | 24.1 ms | ~1.19× |
+| Parquet load projection (100k × 32 cols → 5 cols) | 25.9 ms | 4.9 ms | **~5.3× faster** |
+| CSV load projection (100k × 32 cols → 5 cols) | 261.3 ms | 131.4 ms | **~1.99× faster** |
+| Feather projected read (100k × 32 cols → 5 cols) | 20.6 ms | 9.4 ms | **~2.20× faster** |
+| options explicit-premiums backtest (200k × 4 legs) | 5.78 ms | 5.16 ms | ~1.12× |
+| `TickResult.trades()` 100k trades with timestamps (pandas) | 530.4 ms | 26.4 ms | **~20.1× faster** |
+| `TickResult.trades()` 100k trades (list of dicts) | 296.8 ms | 199.9 ms | ~1.48× |
+| `Result.trades()` 150k trades (list of dicts) | 271.4 ms | 214.0 ms | ~1.27× |
+| `monthly_returns` 50k daily points | 11.7 ms | 5.5 ms | **~2.13× faster** |
+| `drawdowns_table` 50k daily points | 23.9 ms | 0.89 ms | **~26.9× faster** |
+| `scan_symmetric` 4M bars | 17.2 ms | 12.0 ms | ~1.43× |
+| `prepare_signals_fast` 4M bars | 11.6 ms | 4.8 ms | **~2.39× faster** |
+| `bitsets_symmetric` 4M bars × 8 thresholds | 31.6 ms | 9.0 ms | **~3.51× faster** |
+| boolean-array Strategy run 1M bars | 9.0 ms | 7.6 ms | ~1.19× |
+| `from_signals` 1M bars | 8.5 ms | 7.0 ms | ~1.22× |
+| `SweepResult.validation_report` 200 configs | 9.2 ms | 4.4 ms | **~2.09× faster** |
+
+This pass moves the remaining hot loops into Rust: single-call `kbt_l2_features`,
+Parquet/Feather/CSV column-projection pushdown (`kbt_io_open_proj`), explicit
+option-premium preparation/settlement and expiry payoff (`kbt_options_prepare_premiums`,
+`kbt_options_expiry_payoff`), lazy columnar options/tick trade tables, Rust
+monthly-return aggregation and drawdown-episode extraction, Rust per-trial
+Sharpes for sweep validation, and AVX2 two-pass dense index scans + boolean
+signal bitset preparation with exact-size output allocation.
+
 ---
 
 ## Project structure
@@ -463,7 +492,7 @@ kolibribt/
 │   ├── report.py             HTML tearsheet
 │   └── plotting.py           optional matplotlib plots
 ├── rust/                     native Rust core (C ABI + kolibri_rs CLI)
-├── tests/                    46 pytest tests (Rust-only + parity/golden checks)
+├── tests/                    71 pytest tests (Rust-only + parity/golden checks)
 ├── pyproject.toml            package metadata, extras, version 0.13.1
 ├── mkdocs.yml                docs site configuration
 └── CHANGELOG.md              release history
@@ -481,7 +510,7 @@ python -m pytest tests -q --no-header
 cargo test --release --manifest-path rust/Cargo.toml
 ```
 
-The suite contains 46 pytest tests covering API, parity/reference checks, rules, metrics/validation, tick/L2, options, Rust tick/options parity and golden Strategy/sweep snapshots. GitHub Actions (`.github/workflows/ci.yml`) runs the Rust build, Rust tests, pytest and wheel/sdist build on Linux, macOS and Windows with Python 3.10–3.13.
+The suite contains 71 pytest tests covering API, parity/reference checks, rules, metrics/validation, tick/L2, options, Rust tick/options parity, IO projection and golden Strategy/sweep snapshots. GitHub Actions (`.github/workflows/ci.yml`) runs the Rust build, Rust tests, pytest and wheel/sdist build on Linux, macOS and Windows with Python 3.10–3.13.
 
 ---
 
@@ -496,7 +525,7 @@ The suite contains 46 pytest tests covering API, parity/reference checks, rules,
 - [x] Black-Scholes price/greeks/implied vol + multi-leg options backtester
 - [x] Rust CSV/Parquet/Feather IO and binary table transport
 - [x] HTML tearsheet (SVG), optional matplotlib plotting
-- [x] 63 pytest tests + Rust unit tests; GitHub Actions CI and release workflow
+- [x] 71 pytest tests + Rust unit tests; GitHub Actions CI and release workflow
 - [x] 0.13.1 wheel/sdist build, clean-venv wheel smoke tests, mkdocs docs site
 - [x] PyPI 0.13.1 publication and GitHub Release assets
 - [x] version-sync test across package, Rust crate, lockfile and changelog

@@ -40,6 +40,10 @@ fn bytes_as_str(b: &[u8]) -> Option<&str> {
 }
 
 pub fn read_csv_table(path: &str) -> Result<IoTable, String> {
+    read_csv_table_proj(path, None)
+}
+
+pub fn read_csv_table_proj(path: &str, wanted: Option<&[String]>) -> Result<IoTable, String> {
     let file = File::open(path).map_err(|e| format!("cannot read CSV: {e}"))?;
     let mut reader = BufReader::with_capacity(1 << 20, file);
     let mut line: Vec<u8> = Vec::with_capacity(1024);
@@ -50,8 +54,21 @@ pub fn read_csv_table(path: &str) -> Result<IoTable, String> {
     let headers = split_csv_line(header_str.trim_end_matches(['\r', '\n']));
     let ncols = headers.len();
     let ts_flags: Vec<bool> = headers.iter().map(|h| is_ts_name(h)).collect();
+    let wanted_flags: Vec<bool> = match wanted {
+        None => vec![true; ncols],
+        Some(names) => headers.iter().map(|h| names.iter().any(|w| w == h)).collect(),
+    };
+    if wanted.is_some() && !wanted_flags.iter().any(|&x| x) {
+        return Ok(IoTable::new());
+    }
     let mut cols: Vec<ColAcc> = (0..ncols)
-        .map(|c| if ts_flags[c] { ColAcc::I(Vec::with_capacity(1024)) } else { ColAcc::F(Vec::with_capacity(1024)) })
+        .map(|c| if !wanted_flags[c] {
+            ColAcc::Bad
+        } else if ts_flags[c] {
+            ColAcc::I(Vec::with_capacity(1024))
+        } else {
+            ColAcc::F(Vec::with_capacity(1024))
+        })
         .collect();
     let mut parts_idx: Vec<(usize, usize)> = Vec::with_capacity(ncols);
     let mut owned_parts: Vec<String> = Vec::new();
@@ -72,7 +89,7 @@ pub fn read_csv_table(path: &str) -> Result<IoTable, String> {
             owned_parts = split_csv_line(tstr);
             if owned_parts.len() < ncols { continue; }
             for c in 0..ncols {
-                if matches!(cols[c], ColAcc::Bad) { continue; }
+                if !wanted_flags[c] || matches!(cols[c], ColAcc::Bad) { continue; }
                 let raw = owned_parts[c].trim();
                 if ts_flags[c] {
                     match raw.parse::<i64>() {
@@ -103,7 +120,7 @@ pub fn read_csv_table(path: &str) -> Result<IoTable, String> {
             }
             if parts_idx.len() < ncols { continue; }
             for c in 0..ncols {
-                if matches!(cols[c], ColAcc::Bad) { continue; }
+                if !wanted_flags[c] || matches!(cols[c], ColAcc::Bad) { continue; }
                 let (sa, ea) = parts_idx[c];
                 let raw = &t[sa..ea];
                 if ts_flags[c] {
@@ -126,6 +143,7 @@ pub fn read_csv_table(path: &str) -> Result<IoTable, String> {
     }
     let mut tbl = IoTable::new();
     for (c, col) in cols.into_iter().enumerate() {
+        if !wanted_flags[c] { continue; }
         match col {
             ColAcc::I(v) if !v.is_empty() => tbl.push_i64(&headers[c], v),
             ColAcc::F(v) if !v.is_empty() => tbl.push_f64(&headers[c], v),

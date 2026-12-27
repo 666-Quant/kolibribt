@@ -311,10 +311,22 @@ def expiry_payoff(
     s = np.asarray(spot, dtype=np.float64)
     scalar = s.shape == ()
     s_arr = np.atleast_1d(s)
-    total = np.zeros_like(s_arr)
     prem_seq = None if premiums is None else list(premiums)
     if prem_seq is not None and len(prem_seq) != len(legs_n):
         raise ValueError("premiums length must match legs length")
+    if _rust.backend() == "rust" and hasattr(_rust, "options_expiry_payoff"):
+        native = _rust.options_expiry_payoff(
+            s_arr,
+            [leg.strike for leg in legs_n],
+            [leg.right == "call" for leg in legs_n],
+            [leg.quantity for leg in legs_n],
+            [leg.multiplier for leg in legs_n],
+            prem_seq,
+        )
+        if native is not None:
+            out_arr = native.reshape(s.shape if scalar else s.shape)
+            return float(out_arr.reshape(-1)[0]) if scalar else out_arr
+    total = np.zeros_like(s_arr)
     for i, leg in enumerate(legs_n):
         if leg.right == "call":
             intrinsic = np.maximum(s_arr - leg.strike, 0.0)
@@ -349,14 +361,83 @@ class _OptionTrade:
 class OptionResult(Result):
     """Result of an options backtest (standard Result + options trade log)."""
 
+    _REASON_MAP = {1: "signal", 2: "expiry", 3: "end_of_data"}
+
     def __init__(self, *args: Any, option_trades: list[dict[str, Any]] | None = None,
-                 timestamps: np.ndarray | None = None, legs: list[OptionLeg] | None = None, **kwargs: Any):
+                 option_arrays: dict[str, Any] | None = None,
+                 timestamps: np.ndarray | None = None, legs: list[OptionLeg] | None = None,
+                 **kwargs: Any):
         super().__init__(*args, **kwargs)
-        self.option_trades = list(option_trades or [])
+        self._option_arrays = dict(option_arrays) if option_arrays is not None else None
+        self._option_trades_cache: list[dict[str, Any]] | None = (
+            list(option_trades) if option_trades is not None else None
+        )
         self.timestamps = timestamps
         self.legs = list(legs or [])
 
+    @property
+    def option_trades(self) -> list[dict[str, Any]]:
+        if self._option_trades_cache is None:
+            cols = self._option_columns()
+            self._option_trades_cache = self._columns_to_rows(cols) if cols is not None else []
+        return self._option_trades_cache
+
+    @option_trades.setter
+    def option_trades(self, value: list[dict[str, Any]] | None) -> None:
+        self._option_trades_cache = list(value) if value is not None else None
+
+    def _option_columns(self) -> dict[str, np.ndarray] | None:
+        oa = self._option_arrays
+        if oa is None:
+            return None
+        entry_idx = np.asarray(oa["entry_idx"], dtype=np.int64)
+        exit_idx = np.asarray(oa["exit_idx"], dtype=np.int64)
+        n_tr = int(entry_idx.shape[0])
+        reason = np.asarray(oa["reason"], dtype=np.int64)
+        if n_tr == 0:
+            reason_arr = np.empty(0, dtype=object)
+        elif int(reason.min()) >= 1 and int(reason.max()) <= 3:
+            lut = np.array([None, "signal", "expiry", "end_of_data"], dtype=object)
+            reason_arr = lut[reason]
+        else:
+            reason_arr = np.array([self._REASON_MAP.get(int(r), str(int(r))) for r in reason], dtype=object)
+        cols: dict[str, np.ndarray] = {
+            "trade": np.arange(1, n_tr + 1, dtype=np.int64),
+            "entry_idx": entry_idx,
+            "exit_idx": exit_idx,
+            "exit_reason": reason_arr,
+            "entry_value": np.asarray(oa["entry_value"], dtype=np.float64),
+            "exit_value": np.asarray(oa["exit_value"], dtype=np.float64),
+            "fees": np.asarray(oa["fees"], dtype=np.float64),
+            "pnl": np.asarray(oa["pnls"], dtype=np.float64),
+        }
+        ts = self.timestamps
+        if ts is not None:
+            ts_a = np.asarray(ts, dtype=np.int64).reshape(-1)
+            if n_tr == 0:
+                cols["entry_ts"] = np.empty(0, dtype=np.int64)
+                cols["exit_ts"] = np.empty(0, dtype=np.int64)
+                cols["duration_ns"] = np.empty(0, dtype=np.int64)
+            elif (int(entry_idx.min()) >= 0 and int(entry_idx.max()) < len(ts_a)
+                  and int(exit_idx.min()) >= 0 and int(exit_idx.max()) < len(ts_a)):
+                ets = ts_a[entry_idx]
+                xrs = ts_a[exit_idx]
+                cols["entry_ts"] = ets
+                cols["exit_ts"] = xrs
+                cols["duration_ns"] = xrs - ets
+        return cols
+
     def trades(self, *, pandas: bool = True):
+        cols = self._option_columns()
+        if cols is not None:
+            if pandas:
+                try:
+                    import pandas as pd
+
+                    return pd.DataFrame(cols)
+                except ImportError:  # pragma: no cover
+                    pass
+            return self._columns_to_rows(cols)
         rows = [dict(r) for r in self.option_trades]
         if pandas:
             try:
@@ -455,14 +536,24 @@ def simulate_options(
             if len(prem_list_input) != len(legs_n):
                 raise ValueError("premiums must have one series per leg")
             prem_arr = prem_list_input
-        for k, leg in enumerate(legs_n):
-            arr = np.broadcast_to(np.asarray(prem_arr[k], dtype=np.float64), (n,)).copy()
-            if not np.all(np.isfinite(arr)) or np.any(arr < 0.0):
-                raise ValueError("premiums must be finite and non-negative")
-            e = expiries[k]
-            iv = _intrinsic_scalar(float(s[e]), leg.strike, leg.right)
-            arr[e:] = iv
-            prem_list.append(arr)
+        prepared = None
+        if hasattr(_rust, "options_prepare_premiums") and hasattr(_rust.load_library(), "kbt_options_prepare_premiums"):
+            prepared = _rust.options_prepare_premiums(
+                [prem_arr[k] for k in range(len(legs_n))], s,
+                [leg.strike for leg in legs_n],
+                [leg.right == "call" for leg in legs_n], expiries,
+            )
+        if prepared is not None:
+            prem_arr_model = prepared
+        else:
+            for k, leg in enumerate(legs_n):
+                arr = np.broadcast_to(np.asarray(prem_arr[k], dtype=np.float64), (n,)).copy()
+                if not np.all(np.isfinite(arr)) or np.any(arr < 0.0):
+                    raise ValueError("premiums must be finite and non-negative")
+                e = expiries[k]
+                iv = _intrinsic_scalar(float(s[e]), leg.strike, leg.right)
+                arr[e:] = iv
+                prem_list.append(arr)
     else:
         t_arr = None
         if time_to_expiry is not None:
@@ -539,37 +630,29 @@ def simulate_options(
         float(init_cash), float(total_fee_one_side), float(slippage_frac),
         int(latency_events),
     )
-    reason_map = {1: "signal", 2: "expiry", 3: "end_of_data"}
-    option_trades: list[dict[str, Any]] = []
-    for j in range(int(outs["n_trades"])):
-        row = {
-            "trade": j + 1,
-            "entry_idx": int(outs["entry_idx"][j]),
-            "exit_idx": int(outs["exit_idx"][j]),
-            "exit_reason": reason_map[int(outs["reason"][j])],
-            "entry_value": round(float(outs["entry_value"][j]), 6),
-            "exit_value": round(float(outs["exit_value"][j]), 6),
-            "fees": round(float(outs["fees"][j]), 6),
-            "pnl": round(float(outs["pnls"][j]), 6),
-        }
-        if ts_arr is not None:
-            row["entry_ts"] = int(ts_arr[row["entry_idx"]])
-            row["exit_ts"] = int(ts_arr[row["exit_idx"]])
-            row["duration_ns"] = int(row["exit_ts"] - row["entry_ts"])
-        option_trades.append(row)
-    pnls = np.array([t["pnl"] for t in option_trades], dtype=np.float64)
+    n_trades = int(outs["n_trades"])
+    option_arrays = {
+        "entry_idx": np.asarray(outs["entry_idx"], dtype=np.int64),
+        "exit_idx": np.asarray(outs["exit_idx"], dtype=np.int64),
+        "reason": np.asarray(outs["reason"], dtype=np.int64),
+        "entry_value": np.round(np.asarray(outs["entry_value"], dtype=np.float64), 6),
+        "exit_value": np.round(np.asarray(outs["exit_value"], dtype=np.float64), 6),
+        "fees": np.round(np.asarray(outs["fees"], dtype=np.float64), 6),
+        "pnls": np.round(np.asarray(outs["pnls"], dtype=np.float64), 6),
+    }
+    pnls = option_arrays["pnls"]
     return OptionResult(
         name=name,
         params={"legs": len(legs_n), "contracts": float(contracts)},
         day_eq=outs["day_eq"],
         pnls=pnls,
-        n_trades=len(option_trades),
+        n_trades=n_trades,
         max_drawdown_pct=float(outs["max_drawdown_pct"]),
         max_drawdown_duration_bars=int(outs["max_drawdown_duration_bars"]),
         init_cash=float(init_cash),
         day_labels=None,
         n_bars=n,
-        option_trades=option_trades,
+        option_arrays=option_arrays,
         timestamps=ts_arr,
         legs=legs_n,
     )

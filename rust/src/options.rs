@@ -537,6 +537,128 @@ pub unsafe extern "C" fn kbt_options_model_prices(
     });
 }
 
+
+#[inline]
+unsafe fn set_err_msg(err: *mut u8, cap: usize, msg: &str) {
+    if err.is_null() || cap == 0 { return; }
+    let bytes = msg.as_bytes();
+    let n = bytes.len().min(cap - 1);
+    std::ptr::copy_nonoverlapping(bytes.as_ptr(), err, n);
+    *err.add(n) = 0;
+}
+
+/// Prepare explicit premium paths: broadcast scalar/length-n series into one
+/// contiguous (n_legs x n) array, validate finite/non-negative values and
+/// overwrite each leg's expiry-and-after with intrinsic value.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn kbt_options_prepare_premiums(
+    n_legs: usize, n: usize,
+    leg_ptrs: *const *const f64, leg_lens: *const usize,
+    spot: *const f64, strikes: *const f64, is_call: *const u8, expiries: *const i64,
+    out: *mut f64, err: *mut u8, err_cap: usize,
+) -> i32 {
+    if n_legs == 0 || n == 0 { return 0; }
+    if leg_ptrs.is_null() || leg_lens.is_null() || spot.is_null() || strikes.is_null()
+        || is_call.is_null() || expiries.is_null() || out.is_null() {
+        set_err_msg(err, err_cap, "null input pointer");
+        return 1;
+    }
+    let s = s_f64(spot, n);
+    let k_s = s_f64(strikes, n_legs);
+    let ic_s = std::slice::from_raw_parts(is_call, n_legs);
+    let ex_s = std::slice::from_raw_parts(expiries, n_legs);
+    let ptrs = std::slice::from_raw_parts(leg_ptrs, n_legs);
+    let lens = std::slice::from_raw_parts(leg_lens, n_legs);
+    let dst = m_f64(out, n_legs * n);
+    for k in 0..n_legs {
+        let len = lens[k];
+        if ptrs[k].is_null() || (len != n && len != 1) {
+            set_err_msg(err, err_cap, "premiums must have one series per leg");
+            return 2;
+        }
+        let src = std::slice::from_raw_parts(ptrs[k], len);
+        let e = ex_s[k];
+        if e < 0 || (e as usize) >= n {
+            set_err_msg(err, err_cap, "expiry_idx out of range");
+            return 3;
+        }
+        let e = e as usize;
+        let iv = model_intrinsic(s[e], k_s[k], ic_s[k] != 0);
+        let row = &mut dst[k * n..(k + 1) * n];
+        for i in 0..n {
+            let v = if len == 1 { src[0] } else { src[i] };
+            if !v.is_finite() || v < 0.0 {
+                set_err_msg(err, err_cap, "premiums must be finite and non-negative");
+                return 4;
+            }
+            row[i] = v;
+        }
+        for v in row[e..].iter_mut() { *v = iv; }
+    }
+    0
+}
+
+/// Expiry payoff / PnL for a leg set. `prem_ptrs`/`prem_lens` are optional
+/// (has_prem=0); each premium series may be scalar (len=1) or len=n_spot.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn kbt_options_expiry_payoff(
+    n_spot: usize, spot: *const f64,
+    n_legs: usize, strikes: *const f64, is_call: *const u8,
+    qty: *const f64, mults: *const f64,
+    prem_ptrs: *const *const f64, prem_lens: *const usize, has_prem: i32,
+    out: *mut f64,
+) -> i32 {
+    if n_spot == 0 || n_legs == 0 { return 0; }
+    let s = s_f64(spot, n_spot);
+    let k_s = s_f64(strikes, n_legs);
+    let ic_s = std::slice::from_raw_parts(is_call, n_legs);
+    let q_s = s_f64(qty, n_legs);
+    let m_s = s_f64(mults, n_legs);
+    let out_s = m_f64(out, n_spot);
+    if has_prem != 0 {
+        if prem_ptrs.is_null() || prem_lens.is_null() { return 1; }
+        let p_ptrs = std::slice::from_raw_parts(prem_ptrs, n_legs);
+        let p_lens = std::slice::from_raw_parts(prem_lens, n_legs);
+        for k in 0..n_legs {
+            let len = p_lens[k];
+            if p_ptrs[k].is_null() || (len != 1 && len != n_spot) { return 2; }
+        }
+        let mut prem_slices: Vec<&[f64]> = Vec::with_capacity(n_legs);
+        for k in 0..n_legs {
+            prem_slices.push(std::slice::from_raw_parts(p_ptrs[k], p_lens[k]));
+        }
+        for i in 0..n_spot {
+            let mut total = 0.0f64;
+            for k in 0..n_legs {
+                let intrinsic = if ic_s[k] != 0 {
+                    (s[i] - k_s[k]).max(0.0)
+                } else {
+                    (k_s[k] - s[i]).max(0.0)
+                };
+                let p = if prem_slices[k].len() == 1 { prem_slices[k][0] } else { prem_slices[k][i] };
+                total += (intrinsic - p) * q_s[k] * m_s[k];
+            }
+            out_s[i] = total;
+        }
+    } else {
+        for i in 0..n_spot {
+            let mut total = 0.0f64;
+            for k in 0..n_legs {
+                let intrinsic = if ic_s[k] != 0 {
+                    (s[i] - k_s[k]).max(0.0)
+                } else {
+                    (k_s[k] - s[i]).max(0.0)
+                };
+                total += intrinsic * q_s[k] * m_s[k];
+            }
+            out_s[i] = total;
+        }
+    }
+    0
+}
+
 // ---------------------------------------------------------------------------
 // C ABI
 // ---------------------------------------------------------------------------

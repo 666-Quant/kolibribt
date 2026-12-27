@@ -1,8 +1,8 @@
 """KolibriBT fast path backed by the native Rust core.
 
 All kernels are Rust (``kolibribt/_native``); no legacy JIT dependency.
-The helper functions for sparse signal indices, bitsets and block summaries
-stay in NumPy so the Python API is self-contained and easy to inspect.
+Sparse index scans, boolean signal preparation, bitset packing and block
+summaries dispatch to Rust with NumPy fallbacks for parity testing.
 """
 from __future__ import annotations
 
@@ -44,12 +44,23 @@ def _scan_values(a: np.ndarray, thr: float) -> np.ndarray:
 
 def scan_gt(a: np.ndarray, thr: float) -> np.ndarray:
     """Sorted int64 indices where ``a > thr``."""
-    return _scan_values(_as_1d(a), float(thr))
+    arr = _as_1d(a)
+    fn = getattr(_rust, "scan_gt", None)
+    if arr.dtype in (np.float32, np.float64) and fn is not None and _rust.backend() == "rust":
+        res = fn(arr, float(thr))
+        if res is not None:
+            return res
+    return _scan_values(arr, float(thr))
 
 
 def scan_lt(a: np.ndarray, thr: float) -> np.ndarray:
     """Sorted int64 indices where ``a < thr``."""
     a = _as_1d(a)
+    fn = getattr(_rust, "scan_lt", None)
+    if a.dtype in (np.float32, np.float64) and fn is not None and _rust.backend() == "rust":
+        res = fn(a, float(thr))
+        if res is not None:
+            return res
     if a.dtype == np.float32:
         thr_eff = np.float32(thr)
     else:
@@ -60,6 +71,11 @@ def scan_lt(a: np.ndarray, thr: float) -> np.ndarray:
 def scan_symmetric(a: np.ndarray, thr: float) -> tuple[np.ndarray, np.ndarray]:
     """``(indices of a > thr, indices of a < -thr)``; entries matching both are skipped."""
     a = _as_1d(a)
+    fn = getattr(_rust, "scan_symmetric_indices", None)
+    if a.dtype in (np.float32, np.float64) and fn is not None and _rust.backend() == "rust":
+        res = fn(a, float(thr))
+        if res is not None:
+            return res
     if a.dtype == np.float32:
         thr_eff = np.float32(thr)
         neg = np.float32(-thr)
@@ -75,6 +91,11 @@ def scan_symmetric(a: np.ndarray, thr: float) -> tuple[np.ndarray, np.ndarray]:
 
 def prepare_signals_fast(le, lx, se, sx) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Vectorised version of :func:`kolibribt.prepare_signals`."""
+    fn = getattr(_rust, "prepare_signal_indices", None)
+    if fn is not None and _rust.backend() == "rust":
+        res = fn(le, lx, se, sx)
+        if res is not None:
+            return res
     le = np.ascontiguousarray(np.asarray(le, dtype=np.bool_).reshape(-1))
     lx = np.ascontiguousarray(np.asarray(lx, dtype=np.bool_).reshape(-1))
     se = np.ascontiguousarray(np.asarray(se, dtype=np.bool_).reshape(-1))
@@ -303,6 +324,11 @@ def bitsets_symmetric(feature: np.ndarray, thresholds, block_bars: int = 16384):
     n = f.shape[0]
     thrs_raw = [float(t) for t in thresholds]
     m = len(thrs_raw)
+    fn = getattr(_rust, "bitsets_symmetric", None)
+    if f.dtype in (np.float32, np.float64) and fn is not None and _rust.backend() == "rust":
+        res = fn(f, thrs_raw)
+        if res is not None:
+            return res
     n_words = (n + 63) // 64
     out_l = np.zeros((m, n_words * 8), dtype=np.uint8)
     out_s = np.zeros((m, n_words * 8), dtype=np.uint8)

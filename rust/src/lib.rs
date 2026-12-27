@@ -2445,3 +2445,580 @@ pub unsafe extern "C" fn kbt_bits_from_indices(idx: *const i64, m: usize, n: usi
         }
     }
 }
+
+
+/// Batched symmetric bitsets for several thresholds (f64 feature).
+#[no_mangle]
+pub unsafe extern "C" fn kbt_bitsets_symmetric_f64(
+    feature: *const f64, n: usize, thresholds: *const f64, m: usize,
+    out_long: *mut u64, out_short: *mut u64,
+) {
+    if n == 0 || m == 0 { return; }
+    let nw = (n + 63) / 64;
+    let f = slice_f64(feature, n);
+    let thrs = slice_f64(thresholds, m);
+    let lo = slice_mut_u64(out_long, m * nw);
+    let so = slice_mut_u64(out_short, m * nw);
+    scan_feature_tile(FeatureRef::F64(f), thrs, lo, so, nw);
+}
+
+/// Batched symmetric bitsets for several thresholds (f32 feature).
+#[no_mangle]
+pub unsafe extern "C" fn kbt_bitsets_symmetric_f32(
+    feature: *const f32, n: usize, thresholds: *const f64, m: usize,
+    out_long: *mut u64, out_short: *mut u64,
+) {
+    if n == 0 || m == 0 { return; }
+    let nw = (n + 63) / 64;
+    let f = std::slice::from_raw_parts(feature, n);
+    let thrs = slice_f64(thresholds, m);
+    let lo = slice_mut_u64(out_long, m * nw);
+    let so = slice_mut_u64(out_short, m * nw);
+    scan_feature_tile(FeatureRef::F32(f), thrs, lo, so, nw);
+}
+
+/// Dense index scans matching `_fast.scan_gt` / `scan_lt` / `scan_symmetric`.
+/// op: 0 = gt, 1 = lt, 2 = symmetric. `counts` receives [len_a, len_b].
+#[no_mangle]
+pub unsafe extern "C" fn kbt_scan_indices_f64(
+    feature: *const f64, n: usize, thr: f64, op: i32,
+    out_a: *mut i64, out_b: *mut i64, counts: *mut i64,
+) {
+    let f = slice_f64(feature, n);
+    let a = std::slice::from_raw_parts_mut(out_a, n.max(1));
+    let b = std::slice::from_raw_parts_mut(out_b, n.max(1));
+    let mut ka = 0usize;
+    let mut kb = 0usize;
+    match op {
+        0 => for i in 0..n { if f[i] > thr { a[ka] = i as i64; ka += 1; } },
+        1 => for i in 0..n { if f[i] < thr { a[ka] = i as i64; ka += 1; } },
+        _ => {
+            let neg = -thr;
+            for i in 0..n {
+                let v = f[i];
+                let gt = v > thr;
+                let lt = v < neg;
+                if gt && !lt { a[ka] = i as i64; ka += 1; }
+                else if lt && !gt { b[kb] = i as i64; kb += 1; }
+            }
+        }
+    }
+    let c = std::slice::from_raw_parts_mut(counts, 2);
+    c[0] = ka as i64;
+    c[1] = kb as i64;
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_scan_indices_f32(
+    feature: *const f32, n: usize, thr: f64, op: i32,
+    out_a: *mut i64, out_b: *mut i64, counts: *mut i64,
+) {
+    let f = std::slice::from_raw_parts(feature, n);
+    let a = std::slice::from_raw_parts_mut(out_a, n.max(1));
+    let b = std::slice::from_raw_parts_mut(out_b, n.max(1));
+    let thr32 = thr as f32;
+    let neg32 = (-thr) as f32;
+    let mut ka = 0usize;
+    let mut kb = 0usize;
+    match op {
+        0 => for i in 0..n { if f[i] > thr32 { a[ka] = i as i64; ka += 1; } },
+        1 => for i in 0..n { if f[i] < thr32 { a[ka] = i as i64; ka += 1; } },
+        _ => {
+            for i in 0..n {
+                let v = f[i];
+                let gt = v > thr32;
+                let lt = v < neg32;
+                if gt && !lt { a[ka] = i as i64; ka += 1; }
+                else if lt && !gt { b[kb] = i as i64; kb += 1; }
+            }
+        }
+    }
+    let c = std::slice::from_raw_parts_mut(counts, 2);
+    c[0] = ka as i64;
+    c[1] = kb as i64;
+}
+
+/// One-pass boolean signal preparation: long = le & !se, short = se & !le,
+/// exits copied as indices. `counts` receives 4 counts.
+#[no_mangle]
+pub unsafe extern "C" fn kbt_prepare_signal_indices(
+    le: *const u8, lx: *const u8, se: *const u8, sx: *const u8, n: usize,
+    out_el: *mut i64, out_es: *mut i64, out_xl: *mut i64, out_xs: *mut i64,
+    counts: *mut i64,
+) {
+    let s_le = std::slice::from_raw_parts(le, n);
+    let s_lx = std::slice::from_raw_parts(lx, n);
+    let s_se = std::slice::from_raw_parts(se, n);
+    let s_sx = std::slice::from_raw_parts(sx, n);
+    let cap = n.max(1);
+    let el = std::slice::from_raw_parts_mut(out_el, cap);
+    let es = std::slice::from_raw_parts_mut(out_es, cap);
+    let xl = std::slice::from_raw_parts_mut(out_xl, cap);
+    let xs = std::slice::from_raw_parts_mut(out_xs, cap);
+    let mut ce = 0usize; let mut cs = 0usize; let mut cl = 0usize; let mut cx = 0usize;
+    for i in 0..n {
+        if s_le[i] != 0 && s_se[i] == 0 { el[ce] = i as i64; ce += 1; }
+        if s_se[i] != 0 && s_le[i] == 0 { es[cs] = i as i64; cs += 1; }
+        if s_lx[i] != 0 { xl[cl] = i as i64; cl += 1; }
+        if s_sx[i] != 0 { xs[cx] = i as i64; cx += 1; }
+    }
+    let c = std::slice::from_raw_parts_mut(counts, 4);
+    c[0] = ce as i64; c[1] = cs as i64; c[2] = cl as i64; c[3] = cx as i64;
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_count_bits(bits: *const u64, n_words: usize) -> u64 {
+    if n_words == 0 || bits.is_null() { return 0; }
+    slice_u64(bits, n_words).iter().map(|w| w.count_ones() as u64).sum()
+}
+
+
+/// Emit set-bit indices from a 64-bit word into exact output buffer.
+#[inline(always)]
+unsafe fn emit_word(mut w: u64, base: usize, out: *mut i64, k: &mut usize) {
+    while w != 0 {
+        let tz = w.trailing_zeros() as usize;
+        *out.add(*k) = (base + tz) as i64;
+        *k += 1;
+        w &= w - 1;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn scan_indices_count_avx_f64(f: &[f64], thr: f64, op: i32) -> (usize, usize) {
+    use std::arch::x86_64::*;
+    let n = f.len();
+    let vthr = _mm256_set1_pd(thr);
+    let vneg = _mm256_set1_pd(-thr);
+    let mut ca = 0usize;
+    let mut cb = 0usize;
+    let full = n & !63usize;
+    let mut base = 0usize;
+    while base < full {
+        let mut aw = 0u64;
+        let mut bw = 0u64;
+        for c in 0..16usize {
+            let v = _mm256_loadu_pd(f.as_ptr().add(base + c * 4));
+            let gt = _mm256_movemask_pd(_mm256_cmp_pd::<_CMP_GT_OQ>(v, vthr)) as u32;
+            match op {
+                0 => aw |= (gt as u64) << (c * 4),
+                1 => {
+                    let lt = _mm256_movemask_pd(_mm256_cmp_pd::<_CMP_LT_OQ>(v, vthr)) as u32;
+                    aw |= (lt as u64) << (c * 4);
+                }
+                _ => {
+                    let lt = _mm256_movemask_pd(_mm256_cmp_pd::<_CMP_LT_OQ>(v, vneg)) as u32;
+                    aw |= ((gt & !lt) as u64) << (c * 4);
+                    bw |= ((lt & !gt) as u64) << (c * 4);
+                }
+            }
+        }
+        ca += aw.count_ones() as usize;
+        cb += bw.count_ones() as usize;
+        base += 64;
+    }
+    let neg = -thr;
+    for i in full..n {
+        let v = f[i];
+        match op {
+            0 => if v > thr { ca += 1; },
+            1 => if v < thr { ca += 1; },
+            _ => {
+                let gt = v > thr; let lt = v < neg;
+                if gt && !lt { ca += 1; } else if lt && !gt { cb += 1; }
+            }
+        }
+    }
+    (ca, cb)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn scan_indices_fill_avx_f64(f: &[f64], thr: f64, op: i32, out_a: *mut i64, out_b: *mut i64) {
+    use std::arch::x86_64::*;
+    let n = f.len();
+    let vthr = _mm256_set1_pd(thr);
+    let vneg = _mm256_set1_pd(-thr);
+    let mut ka = 0usize;
+    let mut kb = 0usize;
+    let full = n & !63usize;
+    let mut base = 0usize;
+    while base < full {
+        let mut aw = 0u64;
+        let mut bw = 0u64;
+        for c in 0..16usize {
+            let v = _mm256_loadu_pd(f.as_ptr().add(base + c * 4));
+            let gt = _mm256_movemask_pd(_mm256_cmp_pd::<_CMP_GT_OQ>(v, vthr)) as u32;
+            match op {
+                0 => aw |= (gt as u64) << (c * 4),
+                1 => {
+                    let lt = _mm256_movemask_pd(_mm256_cmp_pd::<_CMP_LT_OQ>(v, vthr)) as u32;
+                    aw |= (lt as u64) << (c * 4);
+                }
+                _ => {
+                    let lt = _mm256_movemask_pd(_mm256_cmp_pd::<_CMP_LT_OQ>(v, vneg)) as u32;
+                    aw |= ((gt & !lt) as u64) << (c * 4);
+                    bw |= ((lt & !gt) as u64) << (c * 4);
+                }
+            }
+        }
+        emit_word(aw, base, out_a, &mut ka);
+        if op == 2 { emit_word(bw, base, out_b, &mut kb); }
+        base += 64;
+    }
+    let neg = -thr;
+    for i in full..n {
+        let v = f[i];
+        match op {
+            0 => if v > thr { *out_a.add(ka) = i as i64; ka += 1; },
+            1 => if v < thr { *out_a.add(ka) = i as i64; ka += 1; },
+            _ => {
+                let gt = v > thr; let lt = v < neg;
+                if gt && !lt { *out_a.add(ka) = i as i64; ka += 1; }
+                else if lt && !gt { *out_b.add(kb) = i as i64; kb += 1; }
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn scan_indices_count_avx_f32(f: &[f32], thr: f64, op: i32) -> (usize, usize) {
+    use std::arch::x86_64::*;
+    let n = f.len();
+    let thr32 = thr as f32;
+    let neg32 = (-thr) as f32;
+    let vthr = _mm256_set1_ps(thr32);
+    let vneg = _mm256_set1_ps(neg32);
+    let mut ca = 0usize;
+    let mut cb = 0usize;
+    let full = n & !63usize;
+    let mut base = 0usize;
+    while base < full {
+        let mut aw = 0u64;
+        let mut bw = 0u64;
+        for c in 0..8usize {
+            let v = _mm256_loadu_ps(f.as_ptr().add(base + c * 8));
+            let gt = _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_GT_OQ>(v, vthr)) as u32;
+            match op {
+                0 => aw |= (gt as u64) << (c * 8),
+                1 => {
+                    let lt = _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_LT_OQ>(v, vthr)) as u32;
+                    aw |= (lt as u64) << (c * 8);
+                }
+                _ => {
+                    let lt = _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_LT_OQ>(v, vneg)) as u32;
+                    aw |= ((gt & !lt) as u64) << (c * 8);
+                    bw |= ((lt & !gt) as u64) << (c * 8);
+                }
+            }
+        }
+        ca += aw.count_ones() as usize;
+        cb += bw.count_ones() as usize;
+        base += 64;
+    }
+    for i in full..n {
+        let v = f[i];
+        match op {
+            0 => if v > thr32 { ca += 1; },
+            1 => if v < thr32 { ca += 1; },
+            _ => {
+                let gt = v > thr32; let lt = v < neg32;
+                if gt && !lt { ca += 1; } else if lt && !gt { cb += 1; }
+            }
+        }
+    }
+    (ca, cb)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn scan_indices_fill_avx_f32(f: &[f32], thr: f64, op: i32, out_a: *mut i64, out_b: *mut i64) {
+    use std::arch::x86_64::*;
+    let n = f.len();
+    let thr32 = thr as f32;
+    let neg32 = (-thr) as f32;
+    let vthr = _mm256_set1_ps(thr32);
+    let vneg = _mm256_set1_ps(neg32);
+    let mut ka = 0usize;
+    let mut kb = 0usize;
+    let full = n & !63usize;
+    let mut base = 0usize;
+    while base < full {
+        let mut aw = 0u64;
+        let mut bw = 0u64;
+        for c in 0..8usize {
+            let v = _mm256_loadu_ps(f.as_ptr().add(base + c * 8));
+            let gt = _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_GT_OQ>(v, vthr)) as u32;
+            match op {
+                0 => aw |= (gt as u64) << (c * 8),
+                1 => {
+                    let lt = _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_LT_OQ>(v, vthr)) as u32;
+                    aw |= (lt as u64) << (c * 8);
+                }
+                _ => {
+                    let lt = _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_LT_OQ>(v, vneg)) as u32;
+                    aw |= ((gt & !lt) as u64) << (c * 8);
+                    bw |= ((lt & !gt) as u64) << (c * 8);
+                }
+            }
+        }
+        emit_word(aw, base, out_a, &mut ka);
+        if op == 2 { emit_word(bw, base, out_b, &mut kb); }
+        base += 64;
+    }
+    for i in full..n {
+        let v = f[i];
+        match op {
+            0 => if v > thr32 { *out_a.add(ka) = i as i64; ka += 1; },
+            1 => if v < thr32 { *out_a.add(ka) = i as i64; ka += 1; },
+            _ => {
+                let gt = v > thr32; let lt = v < neg32;
+                if gt && !lt { *out_a.add(ka) = i as i64; ka += 1; }
+                else if lt && !gt { *out_b.add(kb) = i as i64; kb += 1; }
+            }
+        }
+    }
+}
+
+/// Count-only pass for dense index scans (op: 0=gt, 1=lt, 2=symmetric).
+#[no_mangle]
+pub unsafe extern "C" fn kbt_scan_indices_count_f64(
+    feature: *const f64, n: usize, thr: f64, op: i32, counts: *mut i64,
+) {
+    let f = slice_f64(feature, n);
+    let (ka, kb) = {
+        #[cfg(target_arch = "x86_64")]
+        if avx2_available() {
+            scan_indices_count_avx_f64(f, thr, op)
+        } else {
+            let mut ca = 0usize; let mut cb = 0usize;
+            match op {
+                0 => for i in 0..n { if f[i] > thr { ca += 1; } },
+                1 => for i in 0..n { if f[i] < thr { ca += 1; } },
+                _ => {
+                    let neg = -thr;
+                    for i in 0..n {
+                        let v = f[i]; let gt = v > thr; let lt = v < neg;
+                        if gt && !lt { ca += 1; } else if lt && !gt { cb += 1; }
+                    }
+                }
+            }
+            (ca, cb)
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            let mut ca = 0usize; let mut cb = 0usize;
+            match op {
+                0 => for i in 0..n { if f[i] > thr { ca += 1; } },
+                1 => for i in 0..n { if f[i] < thr { ca += 1; } },
+                _ => {
+                    let neg = -thr;
+                    for i in 0..n {
+                        let v = f[i]; let gt = v > thr; let lt = v < neg;
+                        if gt && !lt { ca += 1; } else if lt && !gt { cb += 1; }
+                    }
+                }
+            }
+            (ca, cb)
+        }
+    };
+    let c = std::slice::from_raw_parts_mut(counts, 2);
+    c[0] = ka as i64; c[1] = kb as i64;
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_scan_indices_count_f32(
+    feature: *const f32, n: usize, thr: f64, op: i32, counts: *mut i64,
+) {
+    let f = std::slice::from_raw_parts(feature, n);
+    let (ka, kb) = {
+        #[cfg(target_arch = "x86_64")]
+        if avx2_available() {
+            scan_indices_count_avx_f32(f, thr, op)
+        } else {
+            let thr32 = thr as f32; let neg32 = (-thr) as f32;
+            let mut ca = 0usize; let mut cb = 0usize;
+            match op {
+                0 => for i in 0..n { if f[i] > thr32 { ca += 1; } },
+                1 => for i in 0..n { if f[i] < thr32 { ca += 1; } },
+                _ => {
+                    for i in 0..n {
+                        let v = f[i]; let gt = v > thr32; let lt = v < neg32;
+                        if gt && !lt { ca += 1; } else if lt && !gt { cb += 1; }
+                    }
+                }
+            }
+            (ca, cb)
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            let thr32 = thr as f32; let neg32 = (-thr) as f32;
+            let mut ca = 0usize; let mut cb = 0usize;
+            match op {
+                0 => for i in 0..n { if f[i] > thr32 { ca += 1; } },
+                1 => for i in 0..n { if f[i] < thr32 { ca += 1; } },
+                _ => {
+                    for i in 0..n {
+                        let v = f[i]; let gt = v > thr32; let lt = v < neg32;
+                        if gt && !lt { ca += 1; } else if lt && !gt { cb += 1; }
+                    }
+                }
+            }
+            (ca, cb)
+        }
+    };
+    let c = std::slice::from_raw_parts_mut(counts, 2);
+    c[0] = ka as i64; c[1] = kb as i64;
+}
+
+/// Fill pre-sized exact output buffers after a count pass.
+#[no_mangle]
+pub unsafe extern "C" fn kbt_scan_indices_fill_f64(
+    feature: *const f64, n: usize, thr: f64, op: i32, out_a: *mut i64, out_b: *mut i64,
+) {
+    let f = slice_f64(feature, n);
+    #[cfg(target_arch = "x86_64")]
+    if avx2_available() {
+        scan_indices_fill_avx_f64(f, thr, op, out_a, out_b);
+        return;
+    }
+    let mut ka = 0usize; let mut kb = 0usize;
+    match op {
+        0 => for i in 0..n { if f[i] > thr { *out_a.add(ka) = i as i64; ka += 1; } },
+        1 => for i in 0..n { if f[i] < thr { *out_a.add(ka) = i as i64; ka += 1; } },
+        _ => {
+            let neg = -thr;
+            for i in 0..n {
+                let v = f[i]; let gt = v > thr; let lt = v < neg;
+                if gt && !lt { *out_a.add(ka) = i as i64; ka += 1; }
+                else if lt && !gt { *out_b.add(kb) = i as i64; kb += 1; }
+            }
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_scan_indices_fill_f32(
+    feature: *const f32, n: usize, thr: f64, op: i32, out_a: *mut i64, out_b: *mut i64,
+) {
+    let f = std::slice::from_raw_parts(feature, n);
+    #[cfg(target_arch = "x86_64")]
+    if avx2_available() {
+        scan_indices_fill_avx_f32(f, thr, op, out_a, out_b);
+        return;
+    }
+    let thr32 = thr as f32; let neg32 = (-thr) as f32;
+    let mut ka = 0usize; let mut kb = 0usize;
+    match op {
+        0 => for i in 0..n { if f[i] > thr32 { *out_a.add(ka) = i as i64; ka += 1; } },
+        1 => for i in 0..n { if f[i] < thr32 { *out_a.add(ka) = i as i64; ka += 1; } },
+        _ => {
+            for i in 0..n {
+                let v = f[i]; let gt = v > thr32; let lt = v < neg32;
+                if gt && !lt { *out_a.add(ka) = i as i64; ka += 1; }
+                else if lt && !gt { *out_b.add(kb) = i as i64; kb += 1; }
+            }
+        }
+    }
+}
+
+#[inline]
+unsafe fn pack_bool_fast(src: &[u8], words: &mut [u64]) {
+    #[cfg(target_arch = "x86_64")]
+    if avx2_available() {
+        pack_bits_avx2(src, words);
+        return;
+    }
+    for w in words.iter_mut() { *w = 0; }
+    for i in 0..src.len() {
+        if src[i] != 0 { words[i >> 6] |= 1u64 << (i & 63); }
+    }
+}
+
+/// Count-only pass for boolean signal index preparation.
+#[no_mangle]
+pub unsafe extern "C" fn kbt_prepare_signal_indices_count(
+    le: *const u8, lx: *const u8, se: *const u8, sx: *const u8, n: usize, counts: *mut i64,
+) {
+    let nw = (n + 63) / 64;
+    let mut ce = 0usize; let mut cs = 0usize; let mut cl = 0usize; let mut cx = 0usize;
+    if nw > 0 {
+        let s_le = std::slice::from_raw_parts(le, n);
+        let s_lx = std::slice::from_raw_parts(lx, n);
+        let s_se = std::slice::from_raw_parts(se, n);
+        let s_sx = std::slice::from_raw_parts(sx, n);
+        let mut wl = vec![0u64; nw]; let mut wx = vec![0u64; nw];
+        let mut ws = vec![0u64; nw]; let mut wq = vec![0u64; nw];
+        pack_bool_fast(s_le, &mut wl);
+        pack_bool_fast(s_lx, &mut wx);
+        pack_bool_fast(s_se, &mut ws);
+        pack_bool_fast(s_sx, &mut wq);
+        for w in 0..nw {
+            ce += (wl[w] & !ws[w]).count_ones() as usize;
+            cs += (ws[w] & !wl[w]).count_ones() as usize;
+            cl += wx[w].count_ones() as usize;
+            cx += wq[w].count_ones() as usize;
+        }
+    }
+    let c = std::slice::from_raw_parts_mut(counts, 4);
+    c[0] = ce as i64; c[1] = cs as i64; c[2] = cl as i64; c[3] = cx as i64;
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_prepare_signal_indices_fill(
+    le: *const u8, lx: *const u8, se: *const u8, sx: *const u8, n: usize,
+    out_el: *mut i64, out_es: *mut i64, out_xl: *mut i64, out_xs: *mut i64,
+) {
+    let nw = (n + 63) / 64;
+    if nw == 0 { return; }
+    let s_le = std::slice::from_raw_parts(le, n);
+    let s_lx = std::slice::from_raw_parts(lx, n);
+    let s_se = std::slice::from_raw_parts(se, n);
+    let s_sx = std::slice::from_raw_parts(sx, n);
+    let mut wl = vec![0u64; nw]; let mut wx = vec![0u64; nw];
+    let mut ws = vec![0u64; nw]; let mut wq = vec![0u64; nw];
+    pack_bool_fast(s_le, &mut wl);
+    pack_bool_fast(s_lx, &mut wx);
+    pack_bool_fast(s_se, &mut ws);
+    pack_bool_fast(s_sx, &mut wq);
+    let mut ce = 0usize; let mut cs = 0usize; let mut cl = 0usize; let mut cx = 0usize;
+    for w in 0..nw {
+        let base = w * 64;
+        emit_word(wl[w] & !ws[w], base, out_el, &mut ce);
+        emit_word(ws[w] & !wl[w], base, out_es, &mut cs);
+        emit_word(wx[w], base, out_xl, &mut cl);
+        emit_word(wq[w], base, out_xs, &mut cx);
+    }
+}
+
+/// One-pass bitset preparation from boolean signal arrays using AVX2 packing.
+#[no_mangle]
+pub unsafe extern "C" fn kbt_prepare_signal_bits(
+    le: *const u8, lx: *const u8, se: *const u8, sx: *const u8, n: usize,
+    out_el: *mut u64, out_es: *mut u64, out_xl: *mut u64, out_xs: *mut u64,
+) {
+    let nw = (n + 63) / 64;
+    if nw == 0 { return; }
+    let s_le = std::slice::from_raw_parts(le, n);
+    let s_lx = std::slice::from_raw_parts(lx, n);
+    let s_se = std::slice::from_raw_parts(se, n);
+    let s_sx = std::slice::from_raw_parts(sx, n);
+    let mut wl = vec![0u64; nw]; let mut wx = vec![0u64; nw];
+    let mut ws = vec![0u64; nw]; let mut wq = vec![0u64; nw];
+    pack_bool_fast(s_le, &mut wl);
+    pack_bool_fast(s_lx, &mut wx);
+    pack_bool_fast(s_se, &mut ws);
+    pack_bool_fast(s_sx, &mut wq);
+    let el = std::slice::from_raw_parts_mut(out_el, nw);
+    let es = std::slice::from_raw_parts_mut(out_es, nw);
+    let xl = std::slice::from_raw_parts_mut(out_xl, nw);
+    let xs = std::slice::from_raw_parts_mut(out_xs, nw);
+    for w in 0..nw {
+        el[w] = wl[w] & !ws[w];
+        es[w] = ws[w] & !wl[w];
+        xl[w] = wx[w];
+        xs[w] = wq[w];
+    }
+}
