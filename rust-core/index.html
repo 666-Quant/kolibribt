@@ -729,7 +729,7 @@ C ABI shared library (<code>kolibribt/_native/libkolibribt_core.so|dylib|dll</co
 </tr>
 <tr>
 <td><code>rust/src/tick.rs</code></td>
-<td>microprice, spread, OBI, depth imbalance, OFI, trade-flow imbalance, trade delta, depth VWAP, tick/quote &amp; L2 depth-sweep simulators</td>
+<td>microprice, spread, OBI, depth imbalance, OFI, trade-flow imbalance, trade delta, depth VWAP, single-call fused <code>kbt_l2_features</code> bundle, tick/quote &amp; L2 depth-sweep simulators</td>
 </tr>
 <tr>
 <td><code>rust/src/indicators.rs</code></td>
@@ -737,7 +737,7 @@ C ABI shared library (<code>kolibribt/_native/libkolibribt_core.so|dylib|dll</co
 </tr>
 <tr>
 <td><code>rust/src/metrics.rs</code></td>
-<td>daily returns, Sharpe/Sortino/Calmar, drawdown/duration, profit factor, trade &amp; distribution stats, alpha/beta</td>
+<td>daily returns, Sharpe/Sortino/Calmar, drawdown/duration, profit factor, trade &amp; distribution stats, alpha/beta, monthly return grouping, drawdown episode extraction</td>
 </tr>
 <tr>
 <td><code>rust/src/io_parquet.rs</code></td>
@@ -749,7 +749,7 @@ C ABI shared library (<code>kolibribt/_native/libkolibribt_core.so|dylib|dll</co
 </tr>
 <tr>
 <td><code>rust/src/validation.rs</code></td>
-<td>expected max Sharpe, Deflated Sharpe, PBO/CSCV, block-bootstrap Monte Carlo</td>
+<td>expected max Sharpe, Deflated Sharpe, PBO/CSCV, block-bootstrap Monte Carlo, per-trial column Sharpes</td>
 </tr>
 <tr>
 <td><code>rust/src/strategy.rs</code></td>
@@ -765,7 +765,7 @@ C ABI shared library (<code>kolibribt/_native/libkolibribt_core.so|dylib|dll</co
 </tr>
 <tr>
 <td><code>rust/src/io_csv.rs</code>, <code>io_parquet.rs</code>, <code>io_bin.rs</code></td>
-<td>streaming CSV/Parquet/Feather readers and Rust-owned column handles for zero-copy NumPy views</td>
+<td>streaming CSV/Parquet/Feather readers, column-projection pushdown (<code>kbt_io_open_proj</code>) and Rust-owned column handles for zero-copy NumPy views</td>
 </tr>
 <tr>
 <td><code>rust/src/rules.rs</code></td>
@@ -773,7 +773,7 @@ C ABI shared library (<code>kolibribt/_native/libkolibribt_core.so|dylib|dll</co
 </tr>
 <tr>
 <td><code>rust/src/options.rs</code></td>
-<td>Black-Scholes price/greeks (cancellation-safe OTM/parity), bracketed Newton implied volatility, multi-leg options backtester</td>
+<td>Black-Scholes price/greeks (cancellation-safe OTM/parity), bracketed Newton implied volatility, explicit premium preparation/settlement, expiry payoff, multi-leg options backtester</td>
 </tr>
 <tr>
 <td><code>rust/src/bin/kolibri_rs.rs</code></td>
@@ -828,10 +828,21 @@ can be reproduced with the command in the repo root.</p>
   into a Rust worker pool (cached per-symbol blocks/static rule bitsets,
   zero-copy result handle).</li>
 <li><code>kbt_prepare_blocks</code>, <code>kbt_metric_stats_bundle</code>, <code>kbt_right_mask_s</code>,
-  <code>kbt_options_model_prices</code>, <code>kbt_trading_day_chicago</code>, <code>kbt_pack_bits</code> and
-  <code>kbt_bits_from_indices</code> remove remaining hot Python loops while preserving
-  parity-tested semantics; <code>Result.trades()</code> uses a vectorised columnar pandas
-  frame path.</li>
+  <code>kbt_options_model_prices</code>, <code>kbt_options_prepare_premiums</code>,
+  <code>kbt_options_expiry_payoff</code>, <code>kbt_trading_day_chicago</code>,
+  <code>kbt_metric_monthly_returns</code>, <code>kbt_metric_drawdown_episodes</code>,
+  <code>kbt_val_column_sharpes</code>, <code>kbt_pack_bits</code>, <code>kbt_bits_from_indices</code> and
+  <code>kbt_count_bits</code> remove remaining hot Python loops while preserving
+  parity-tested semantics.</li>
+<li><code>kbt_io_open_proj</code> pushes column selection into Parquet/Feather readers and
+  the CSV parser; <code>kbt_l2_features</code> computes the whole L2 feature bundle in one
+  call.</li>
+<li>AVX2 two-pass dense index scans (<code>kbt_scan_indices_count_*</code> /
+  <code>kbt_scan_indices_fill_*</code>), <code>kbt_bitsets_symmetric_f64/f32</code> and
+  <code>kbt_prepare_signal_bits</code> / <code>_indices_*</code> use exact-size output allocation;
+  <code>Result.trades()</code>, <code>TickResult.trades()</code> and <code>OptionResult.trades()</code> build
+  columnar pandas frames (and fast list rows) directly from result arrays, with
+  lazy option-trade row materialisation.</li>
 </ul>
 <h2 id="native-benchmark-snapshot">Native benchmark snapshot<a class="headerlink" href="#native-benchmark-snapshot" title="Permanent link">&para;</a></h2>
 <p>Local Debian, Python 3.13, release Rust:</p>

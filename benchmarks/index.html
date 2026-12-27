@@ -804,6 +804,122 @@ bitsets, zero-copy results), removes dead/duplicate premium copies in
 <code>simulate_options</code>, vectorises <code>Result.trades()</code> into a columnar pandas frame,
 and moves boolean-mask bitset packing/indexing into Rust (AVX2 pack, scalar
 fallback).</p>
+<p>Fourth pass (measured against commit <code>7cdca9d</code>, same machine; synthetic timing data):</p>
+<table>
+<thead>
+<tr>
+<th>workload</th>
+<th style="text-align: right;">before</th>
+<th style="text-align: right;">after</th>
+<th style="text-align: right;">speedup</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>L2 feature bundle (200k × 5 levels + trades)</td>
+<td style="text-align: right;">28.8 ms</td>
+<td style="text-align: right;">24.1 ms</td>
+<td style="text-align: right;">~1.19×</td>
+</tr>
+<tr>
+<td>Parquet load projection (100k × 32 cols → 5 cols)</td>
+<td style="text-align: right;">25.9 ms</td>
+<td style="text-align: right;">4.9 ms</td>
+<td style="text-align: right;"><strong>~5.3× faster</strong></td>
+</tr>
+<tr>
+<td>CSV load projection (100k × 32 cols → 5 cols)</td>
+<td style="text-align: right;">261.3 ms</td>
+<td style="text-align: right;">131.4 ms</td>
+<td style="text-align: right;"><strong>~1.99× faster</strong></td>
+</tr>
+<tr>
+<td>Feather projected read (100k × 32 cols → 5 cols)</td>
+<td style="text-align: right;">20.6 ms</td>
+<td style="text-align: right;">9.4 ms</td>
+<td style="text-align: right;"><strong>~2.20× faster</strong></td>
+</tr>
+<tr>
+<td>options explicit-premiums backtest (200k × 4 legs)</td>
+<td style="text-align: right;">5.78 ms</td>
+<td style="text-align: right;">5.16 ms</td>
+<td style="text-align: right;">~1.12×</td>
+</tr>
+<tr>
+<td><code>TickResult.trades()</code> 100k trades with timestamps (pandas)</td>
+<td style="text-align: right;">530.4 ms</td>
+<td style="text-align: right;">26.4 ms</td>
+<td style="text-align: right;"><strong>~20.1× faster</strong></td>
+</tr>
+<tr>
+<td><code>TickResult.trades()</code> 100k trades (list of dicts)</td>
+<td style="text-align: right;">296.8 ms</td>
+<td style="text-align: right;">199.9 ms</td>
+<td style="text-align: right;">~1.48×</td>
+</tr>
+<tr>
+<td><code>Result.trades()</code> 150k trades (list of dicts)</td>
+<td style="text-align: right;">271.4 ms</td>
+<td style="text-align: right;">214.0 ms</td>
+<td style="text-align: right;">~1.27×</td>
+</tr>
+<tr>
+<td><code>monthly_returns</code> 50k daily points</td>
+<td style="text-align: right;">11.7 ms</td>
+<td style="text-align: right;">5.5 ms</td>
+<td style="text-align: right;"><strong>~2.13× faster</strong></td>
+</tr>
+<tr>
+<td><code>drawdowns_table</code> 50k daily points</td>
+<td style="text-align: right;">23.9 ms</td>
+<td style="text-align: right;">0.89 ms</td>
+<td style="text-align: right;"><strong>~26.9× faster</strong></td>
+</tr>
+<tr>
+<td><code>scan_symmetric</code> 4M bars</td>
+<td style="text-align: right;">17.2 ms</td>
+<td style="text-align: right;">12.0 ms</td>
+<td style="text-align: right;">~1.43×</td>
+</tr>
+<tr>
+<td><code>prepare_signals_fast</code> 4M bars</td>
+<td style="text-align: right;">11.6 ms</td>
+<td style="text-align: right;">4.8 ms</td>
+<td style="text-align: right;"><strong>~2.39× faster</strong></td>
+</tr>
+<tr>
+<td><code>bitsets_symmetric</code> 4M bars × 8 thresholds</td>
+<td style="text-align: right;">31.6 ms</td>
+<td style="text-align: right;">9.0 ms</td>
+<td style="text-align: right;"><strong>~3.51× faster</strong></td>
+</tr>
+<tr>
+<td>boolean-array Strategy run 1M bars</td>
+<td style="text-align: right;">9.0 ms</td>
+<td style="text-align: right;">7.6 ms</td>
+<td style="text-align: right;">~1.19×</td>
+</tr>
+<tr>
+<td><code>from_signals</code> 1M bars</td>
+<td style="text-align: right;">8.5 ms</td>
+<td style="text-align: right;">7.0 ms</td>
+<td style="text-align: right;">~1.22×</td>
+</tr>
+<tr>
+<td><code>SweepResult.validation_report</code> 200 configs</td>
+<td style="text-align: right;">9.2 ms</td>
+<td style="text-align: right;">4.4 ms</td>
+<td style="text-align: right;"><strong>~2.09× faster</strong></td>
+</tr>
+</tbody>
+</table>
+<p>This pass moves the remaining hot loops into Rust: single-call <code>kbt_l2_features</code>,
+Parquet/Feather/CSV column-projection pushdown (<code>kbt_io_open_proj</code>), explicit
+option-premium preparation/settlement and expiry payoff (<code>kbt_options_prepare_premiums</code>,
+<code>kbt_options_expiry_payoff</code>), lazy columnar options/tick trade tables, Rust
+monthly-return aggregation and drawdown-episode extraction, Rust per-trial
+Sharpes for sweep validation, and AVX2 two-pass dense index scans + boolean
+signal bitset preparation with exact-size output allocation.</p>
 
 
 
