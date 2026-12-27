@@ -2,7 +2,7 @@
 use crate::io_bin::{table_to_bin, IoTable};
 use std::ffi::CStr;
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::raw::c_char;
 
 fn split_csv_line(line: &str) -> Vec<String> {
@@ -30,6 +30,83 @@ enum ColAcc {
     Bad,
 }
 
+impl ColAcc {
+    #[inline]
+    fn new(is_ts: bool) -> Self {
+        if is_ts { ColAcc::I(Vec::with_capacity(1024)) } else { ColAcc::F(Vec::with_capacity(1024)) }
+    }
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            ColAcc::F(v) => v.len(),
+            ColAcc::I(v) => v.len(),
+            ColAcc::Bad => 0,
+        }
+    }
+    #[inline]
+    fn truncate(&mut self, n: usize) {
+        match self {
+            ColAcc::F(v) => v.truncate(n),
+            ColAcc::I(v) => v.truncate(n),
+            ColAcc::Bad => {}
+        }
+    }
+    #[inline]
+    fn push_i64(&mut self, x: i64) {
+        match self {
+            ColAcc::I(v) => v.push(x),
+            _ => *self = ColAcc::Bad,
+        }
+    }
+    #[inline]
+    fn push_f64(&mut self, x: f64) {
+        match self {
+            ColAcc::F(v) => v.push(x),
+            _ => *self = ColAcc::Bad,
+        }
+    }
+    #[inline]
+    fn parse_i64(&mut self, raw: &str) {
+        if matches!(self, ColAcc::Bad) { return; }
+        match raw.parse::<i64>() {
+            Ok(x) => self.push_i64(x),
+            Err(_) => *self = ColAcc::Bad,
+        }
+    }
+    #[inline]
+    fn parse_f64(&mut self, raw: &str) {
+        if matches!(self, ColAcc::Bad) { return; }
+        if raw.is_empty() || raw.eq_ignore_ascii_case("nan") {
+            self.push_f64(f64::NAN);
+        } else {
+            match raw.parse::<f64>() {
+                Ok(x) => self.push_f64(x),
+                Err(_) => *self = ColAcc::Bad,
+            }
+        }
+    }
+    #[inline]
+    fn parse_f64_bytes(&mut self, raw: &[u8]) {
+        if matches!(self, ColAcc::Bad) { return; }
+        if raw.is_empty() || raw.eq_ignore_ascii_case(b"nan") {
+            self.push_f64(f64::NAN);
+        } else {
+            match bytes_as_str(raw).and_then(|s| s.parse::<f64>().ok()) {
+                Some(x) => self.push_f64(x),
+                None => *self = ColAcc::Bad,
+            }
+        }
+    }
+    #[inline]
+    fn parse_i64_bytes(&mut self, raw: &[u8]) {
+        if matches!(self, ColAcc::Bad) { return; }
+        match bytes_as_str(raw).and_then(|s| s.parse::<i64>().ok()) {
+            Some(x) => self.push_i64(x),
+            None => *self = ColAcc::Bad,
+        }
+    }
+}
+
 #[inline]
 fn bytes_as_str(b: &[u8]) -> Option<&str> {
     if b.is_ascii() {
@@ -39,40 +116,31 @@ fn bytes_as_str(b: &[u8]) -> Option<&str> {
     }
 }
 
-pub fn read_csv_table(path: &str) -> Result<IoTable, String> {
-    read_csv_table_proj(path, None)
+fn merge_into(dst: &mut ColAcc, src: ColAcc) {
+    if matches!(dst, ColAcc::Bad) { return; }
+    match src {
+        ColAcc::F(w) => {
+            if let ColAcc::F(v) = dst { v.extend(w); } else { *dst = ColAcc::Bad; }
+        }
+        ColAcc::I(w) => {
+            if let ColAcc::I(v) = dst { v.extend(w); } else { *dst = ColAcc::Bad; }
+        }
+        ColAcc::Bad => *dst = ColAcc::Bad,
+    }
 }
 
-pub fn read_csv_table_proj(path: &str, wanted: Option<&[String]>) -> Result<IoTable, String> {
-    let file = File::open(path).map_err(|e| format!("cannot read CSV: {e}"))?;
-    let mut reader = BufReader::with_capacity(1 << 20, file);
+fn parse_lines<R: BufRead>(
+    reader: &mut R,
+    ncols: usize,
+    selected: &[usize],
+    out_index: &[usize],
+    ts_flags: &[bool],
+) -> Result<Vec<ColAcc>, String> {
+    let out_ncols = selected.len();
+    let mut cols: Vec<ColAcc> = (0..out_ncols).map(|c| ColAcc::new(ts_flags[c])).collect();
+    let mut saved_lens: Vec<usize> = vec![0; out_ncols];
     let mut line: Vec<u8> = Vec::with_capacity(1024);
-    if reader.read_until(b'\n', &mut line).map_err(|e| e.to_string())? == 0 {
-        return Err("empty CSV file".to_string());
-    }
-    let header_str = std::str::from_utf8(&line[..]).map_err(|_| "invalid UTF-8 header".to_string())?;
-    let headers = split_csv_line(header_str.trim_end_matches(['\r', '\n']));
-    let ncols = headers.len();
-    let ts_flags: Vec<bool> = headers.iter().map(|h| is_ts_name(h)).collect();
-    let wanted_flags: Vec<bool> = match wanted {
-        None => vec![true; ncols],
-        Some(names) => headers.iter().map(|h| names.iter().any(|w| w == h)).collect(),
-    };
-    if wanted.is_some() && !wanted_flags.iter().any(|&x| x) {
-        return Ok(IoTable::new());
-    }
-    let mut cols: Vec<ColAcc> = (0..ncols)
-        .map(|c| if !wanted_flags[c] {
-            ColAcc::Bad
-        } else if ts_flags[c] {
-            ColAcc::I(Vec::with_capacity(1024))
-        } else {
-            ColAcc::F(Vec::with_capacity(1024))
-        })
-        .collect();
-    let mut parts_idx: Vec<(usize, usize)> = Vec::with_capacity(ncols);
     let mut owned_parts: Vec<String> = Vec::new();
-
     loop {
         line.clear();
         let nread = reader.read_until(b'\n', &mut line).map_err(|e| e.to_string())?;
@@ -83,70 +151,155 @@ pub fn read_csv_table_proj(path: &str, wanted: Option<&[String]>) -> Result<IoTa
         while e > a && line[e - 1].is_ascii_whitespace() { e -= 1; }
         if a >= e { continue; }
         let t = &line[a..e];
-        let quoted = t.contains(&b'"');
-        if quoted {
+        if t.contains(&b'"') {
             let tstr = std::str::from_utf8(t).map_err(|_| "invalid UTF-8 in CSV".to_string())?;
             owned_parts = split_csv_line(tstr);
             if owned_parts.len() < ncols { continue; }
-            for c in 0..ncols {
-                if !wanted_flags[c] || matches!(cols[c], ColAcc::Bad) { continue; }
-                let raw = owned_parts[c].trim();
-                if ts_flags[c] {
-                    match raw.parse::<i64>() {
-                        Ok(x) => if let ColAcc::I(v) = &mut cols[c] { v.push(x); },
-                        Err(_) => { cols[c] = ColAcc::Bad; }
-                    }
-                } else if raw.is_empty() || raw.eq_ignore_ascii_case("nan") {
-                    if let ColAcc::F(v) = &mut cols[c] { v.push(f64::NAN); }
+            for oi in 0..out_ncols {
+                let raw = owned_parts[selected[oi]].trim();
+                if ts_flags[oi] {
+                    cols[oi].parse_i64(raw);
                 } else {
-                    match raw.parse::<f64>() {
-                        Ok(x) => if let ColAcc::F(v) = &mut cols[c] { v.push(x); },
-                        Err(_) => { cols[c] = ColAcc::Bad; }
-                    }
+                    cols[oi].parse_f64(raw);
                 }
             }
         } else {
-            parts_idx.clear();
-            let mut start = 0usize;
-            for i in 0..=t.len() {
-                if i == t.len() || t[i] == b',' {
-                    let mut sa = start;
-                    let mut ea = i;
-                    while sa < ea && t[sa].is_ascii_whitespace() { sa += 1; }
-                    while ea > sa && t[ea - 1].is_ascii_whitespace() { ea -= 1; }
-                    parts_idx.push((sa, ea));
-                    start = i + 1;
+            for (oi, col) in cols.iter().enumerate() { saved_lens[oi] = col.len(); }
+            let mut field_idx = 0usize;
+            for raw in t.split(|&b| b == b',') {
+                if field_idx >= ncols { break; }
+                let oi = out_index[field_idx];
+                if oi != usize::MAX && !matches!(cols[oi], ColAcc::Bad) {
+                    let mut sa = 0usize;
+                    let mut ea = raw.len();
+                    while sa < ea && raw[sa].is_ascii_whitespace() { sa += 1; }
+                    while ea > sa && raw[ea - 1].is_ascii_whitespace() { ea -= 1; }
+                    let cell = &raw[sa..ea];
+                    if ts_flags[oi] {
+                        cols[oi].parse_i64_bytes(cell);
+                    } else {
+                        cols[oi].parse_f64_bytes(cell);
+                    }
                 }
+                field_idx += 1;
             }
-            if parts_idx.len() < ncols { continue; }
-            for c in 0..ncols {
-                if !wanted_flags[c] || matches!(cols[c], ColAcc::Bad) { continue; }
-                let (sa, ea) = parts_idx[c];
-                let raw = &t[sa..ea];
-                if ts_flags[c] {
-                    let parsed = bytes_as_str(raw).and_then(|s| s.parse::<i64>().ok());
-                    match parsed {
-                        Some(x) => if let ColAcc::I(v) = &mut cols[c] { v.push(x); },
-                        None => { cols[c] = ColAcc::Bad; }
-                    }
-                } else if raw.is_empty() || raw.eq_ignore_ascii_case(b"nan") {
-                    if let ColAcc::F(v) = &mut cols[c] { v.push(f64::NAN); }
-                } else {
-                    let parsed = bytes_as_str(raw).and_then(|s| s.parse::<f64>().ok());
-                    match parsed {
-                        Some(x) => if let ColAcc::F(v) = &mut cols[c] { v.push(x); },
-                        None => { cols[c] = ColAcc::Bad; }
-                    }
+            if field_idx < ncols {
+                for (oi, col) in cols.iter_mut().enumerate() {
+                    col.truncate(saved_lens[oi]);
                 }
             }
         }
     }
+    Ok(cols)
+}
+
+fn next_line_start(file: &mut File, pos: u64, file_len: u64) -> Result<u64, String> {
+    if pos >= file_len { return Ok(file_len); }
+    file.seek(SeekFrom::Start(pos)).map_err(|e| e.to_string())?;
+    let mut buf = [0u8; 65536];
+    let mut cur = pos;
+    loop {
+        let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 { return Ok(file_len); }
+        if let Some(i) = buf[..n].iter().position(|&b| b == b'\n') {
+            return Ok(cur + i as u64 + 1);
+        }
+        cur += n as u64;
+    }
+}
+
+/// Streaming CSV parser with optional column projection and parallel chunk
+/// parsing for large files. Only selected fields are converted.
+pub fn read_csv_table(path: &str) -> Result<IoTable, String> {
+    read_csv_table_proj(path, None)
+}
+
+pub fn read_csv_table_proj(path: &str, wanted: Option<&[String]>) -> Result<IoTable, String> {
+    let mut file = File::open(path).map_err(|e| format!("cannot read CSV: {e}"))?;
+    let file_len = file.metadata().map_err(|e| e.to_string())?.len();
+    let mut header_line: Vec<u8> = Vec::with_capacity(512);
+    if file_len == 0 {
+        return Err("empty CSV file".to_string());
+    }
+    {
+        let mut hr = BufReader::new(&mut file);
+        if hr.read_until(b'\n', &mut header_line).map_err(|e| e.to_string())? == 0 {
+            return Err("empty CSV file".to_string());
+        }
+    }
+    let header_end = header_line.len() as u64;
+    let header_str = std::str::from_utf8(&header_line[..]).map_err(|_| "invalid UTF-8 header".to_string())?;
+    let headers = split_csv_line(header_str.trim_end_matches(['\r', '\n']));
+    let ncols = headers.len();
+    let selected: Vec<usize> = (0..ncols)
+        .filter(|&c| match wanted {
+            None => true,
+            Some(names) => names.iter().any(|w| w == &headers[c]),
+        })
+        .collect();
+    if wanted.is_some() && selected.is_empty() {
+        return Ok(IoTable::new());
+    }
+    let out_ncols = selected.len();
+    let mut out_index: Vec<usize> = vec![usize::MAX; ncols];
+    for (oi, &c) in selected.iter().enumerate() {
+        out_index[c] = oi;
+    }
+    let ts_flags: Vec<bool> = selected.iter().map(|&c| is_ts_name(&headers[c])).collect();
+    let data_len = file_len.saturating_sub(header_end);
+    let workers = std::thread::available_parallelism().map(|v| v.get()).unwrap_or(1)
+        .min(4)
+        .min((data_len / (2 * 1024 * 1024)).max(1) as usize);
+    let use_parallel = workers > 1 && data_len >= 2 * 1024 * 1024;
+    let cols: Vec<ColAcc> = if !use_parallel {
+        let mut f = File::open(path).map_err(|e| format!("cannot read CSV: {e}"))?;
+        f.seek(SeekFrom::Start(header_end)).map_err(|e| e.to_string())?;
+        let mut br = BufReader::with_capacity(1 << 20, f.take(data_len));
+        parse_lines(&mut br, ncols, &selected, &out_index, &ts_flags)?
+    } else {
+        let mut bounds = Vec::with_capacity(workers + 1);
+        bounds.push(header_end);
+        let mut bf = File::open(path).map_err(|e| format!("cannot read CSV: {e}"))?;
+        for j in 1..workers {
+            let raw = header_end + (data_len * j as u64) / workers as u64;
+            let b = next_line_start(&mut bf, raw, file_len)?;
+            bounds.push(b.max(*bounds.last().unwrap()));
+        }
+        bounds.push(file_len);
+        let results: Vec<Result<Vec<ColAcc>, String>> = std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for w in 0..workers {
+                let start = bounds[w];
+                let end = bounds[w + 1];
+                if start >= end { continue; }
+                let selected_ref = &selected;
+                let out_index_ref = &out_index;
+                let ts_ref = &ts_flags;
+                handles.push(scope.spawn(move || -> Result<Vec<ColAcc>, String> {
+                    let mut f = File::open(path).map_err(|e| format!("cannot read CSV: {e}"))?;
+                    f.seek(SeekFrom::Start(start)).map_err(|e| e.to_string())?;
+                    let mut br = BufReader::with_capacity(1 << 20, f.take(end - start));
+                    parse_lines(&mut br, ncols, selected_ref, out_index_ref, ts_ref)
+                }));
+            }
+            handles.into_iter().map(|h| {
+                h.join().unwrap_or_else(|_| Err("CSV worker panicked".to_string()))
+            }).collect()
+        });
+        let mut merged: Vec<ColAcc> = (0..out_ncols).map(|c| ColAcc::new(ts_flags[c])).collect();
+        for res in results {
+            let accs = res?;
+            for (dst, src) in merged.iter_mut().zip(accs.into_iter()) {
+                merge_into(dst, src);
+            }
+        }
+        merged
+    };
     let mut tbl = IoTable::new();
-    for (c, col) in cols.into_iter().enumerate() {
-        if !wanted_flags[c] { continue; }
+    for (oi, col) in cols.into_iter().enumerate() {
         match col {
-            ColAcc::I(v) if !v.is_empty() => tbl.push_i64(&headers[c], v),
-            ColAcc::F(v) if !v.is_empty() => tbl.push_f64(&headers[c], v),
+            ColAcc::I(v) if !v.is_empty() => tbl.push_i64(&headers[selected[oi]], v),
+            ColAcc::F(v) if !v.is_empty() => tbl.push_f64(&headers[selected[oi]], v),
             _ => {}
         }
     }

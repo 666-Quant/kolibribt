@@ -1408,6 +1408,12 @@ def _configure_metrics(lib: ctypes.CDLL) -> None:
     if hasattr(lib, "kbt_metric_stats_bundle"):
         lib.kbt_metric_stats_bundle.argtypes = [vp, sz, vp, sz, vp]
         lib.kbt_metric_stats_bundle.restype = None
+    if hasattr(lib, "kbt_metric_stats_batch"):
+        lib.kbt_metric_stats_batch.argtypes = [sz, vp, vp, vp, vp, vp]
+        lib.kbt_metric_stats_batch.restype = None
+    if hasattr(lib, "kbt_metric_daily_returns_matrix"):
+        lib.kbt_metric_daily_returns_matrix.argtypes = [sz, vp, vp, sz, f64, vp]
+        lib.kbt_metric_daily_returns_matrix.restype = None
     for n in (
         "kbt_metric_daily_returns", "kbt_metric_sharpe", "kbt_metric_sortino",
         "kbt_metric_max_drawdown", "kbt_metric_calmar", "kbt_metric_total_return",
@@ -1454,6 +1460,49 @@ def metric_stats_bundle(eq, pnls):
     b = _f64(pnls) if len(pnls) else np.empty(0, dtype=np.float64)
     out = np.empty(24, dtype=np.float64)
     lib.kbt_metric_stats_bundle(a.ctypes.data, a.shape[0], b.ctypes.data if b.shape[0] else 0, b.shape[0], out.ctypes.data)
+    return out
+
+
+def metric_stats_batch(eq_list, pnls_list):
+    lib = _metric_lib()
+    if not hasattr(lib, "kbt_metric_stats_batch"):
+        return None
+    n = len(eq_list)
+    if n == 0:
+        return np.empty((0, 24), dtype=np.float64)
+    eqs = [np.ascontiguousarray(np.asarray(e, dtype=np.float64).reshape(-1)) for e in eq_list]
+    pns = [np.ascontiguousarray(np.asarray(p, dtype=np.float64).reshape(-1)) if p is not None else np.empty(0, dtype=np.float64)
+           for p in pnls_list]
+    eq_ptrs = (ctypes.c_void_p * n)(*[int(a.ctypes.data) if a.size else 0 for a in eqs])
+    eq_lens = (ctypes.c_size_t * n)(*[int(a.shape[0]) for a in eqs])
+    p_ptrs = (ctypes.c_void_p * n)(*[int(a.ctypes.data) if a.size else 0 for a in pns])
+    p_lens = (ctypes.c_size_t * n)(*[int(a.shape[0]) for a in pns])
+    out = np.empty((n, 24), dtype=np.float64)
+    lib.kbt_metric_stats_batch(
+        n, ctypes.cast(eq_ptrs, ctypes.c_void_p), ctypes.cast(eq_lens, ctypes.c_void_p),
+        ctypes.cast(p_ptrs, ctypes.c_void_p), ctypes.cast(p_lens, ctypes.c_void_p),
+        out.ctypes.data,
+    )
+    return out
+
+
+def metric_daily_returns_matrix(eq_list, ln: int, base: float = 1.0):
+    lib = _metric_lib()
+    if not hasattr(lib, "kbt_metric_daily_returns_matrix"):
+        return None
+    n = len(eq_list)
+    if n == 0 or int(ln) <= 0:
+        return np.empty((max(0, int(ln)), n), dtype=np.float64)
+    eqs = [np.ascontiguousarray(np.asarray(e, dtype=np.float64).reshape(-1)) for e in eq_list]
+    if any(a.shape[0] < int(ln) for a in eqs):
+        return None
+    eq_ptrs = (ctypes.c_void_p * n)(*[int(a.ctypes.data) for a in eqs])
+    eq_lens = (ctypes.c_size_t * n)(*[int(a.shape[0]) for a in eqs])
+    out = np.empty((int(ln), n), dtype=np.float64)
+    lib.kbt_metric_daily_returns_matrix(
+        n, ctypes.cast(eq_ptrs, ctypes.c_void_p), ctypes.cast(eq_lens, ctypes.c_void_p),
+        int(ln), float(base), out.ctypes.data,
+    )
     return out
 
 
@@ -2016,26 +2065,24 @@ def tick_l2_features(bid_px, bid_sz, ask_px, ask_sz, tick_size, trade_size=None,
         tside = np.ascontiguousarray(np.asarray(trade_side, dtype=np.float64).reshape(-1))
         if tsz.shape[0] != n or tside.shape[0] != n:
             raise ValueError("all input arrays must have the same length")
-    outs = {k: np.empty(n, dtype=np.float64) for k in (
-        "mid", "microprice", "microprice_dev", "spread", "spread_ticks",
-        "obi", "depth_imbalance", "ofi",
-    )}
+    keys = ["mid", "microprice", "microprice_dev", "spread", "spread_ticks",
+            "obi", "depth_imbalance", "ofi"]
     if has_trade:
-        outs["trade_imbalance"] = np.empty(n, dtype=np.float64)
-        outs["cum_delta"] = np.empty(n, dtype=np.float64)
-    tfi_ptr = outs["trade_imbalance"].ctypes.data if has_trade else 0
-    delta_ptr = outs["cum_delta"].ctypes.data if has_trade else 0
+        keys.extend(["trade_imbalance", "cum_delta"])
+    # One contiguous output slab: fewer page faults/allocations than 10 separate arrays.
+    buf = np.empty((len(keys), n), dtype=np.float64)
+    outs = {k: buf[i] for i, k in enumerate(keys)}
+    tfi_ptr = int(buf[8].ctypes.data) if has_trade else 0
+    delta_ptr = int(buf[9].ctypes.data) if has_trade else 0
     lib.kbt_l2_features(
         bpx.ctypes.data, bsz.ctypes.data, apx.ctypes.data, asz.ctypes.data,
         n, levels, float(tick_size),
         int(tsz.ctypes.data) if has_trade else 0,
         int(tside.ctypes.data) if has_trade else 0,
         1 if has_trade else 0, int(window),
-        outs["mid"].ctypes.data, outs["microprice"].ctypes.data,
-        outs["microprice_dev"].ctypes.data, outs["spread"].ctypes.data,
-        outs["spread_ticks"].ctypes.data, outs["obi"].ctypes.data,
-        outs["depth_imbalance"].ctypes.data, outs["ofi"].ctypes.data,
-        tfi_ptr, delta_ptr,
+        int(buf[0].ctypes.data), int(buf[1].ctypes.data), int(buf[2].ctypes.data),
+        int(buf[3].ctypes.data), int(buf[4].ctypes.data), int(buf[5].ctypes.data),
+        int(buf[6].ctypes.data), int(buf[7].ctypes.data), tfi_ptr, delta_ptr,
     )
     return outs
 
@@ -2238,11 +2285,14 @@ def options_simulate(
     qa = np.ascontiguousarray(np.asarray(qty_abs, dtype=np.float64))
     mu = np.ascontiguousarray(np.asarray(mults, dtype=np.float64))
     ex = np.ascontiguousarray(np.asarray(expiries, dtype=np.int64))
-    eb = np.ascontiguousarray(np.asarray(ent, dtype=np.bool_))
-    xb = np.ascontiguousarray(np.asarray(ext, dtype=np.bool_))
+    eb = np.ascontiguousarray(np.asarray(ent, dtype=np.bool_)).view(np.uint8)
+    xb = np.ascontiguousarray(np.asarray(ext, dtype=np.bool_)).view(np.uint8)
     de = np.ascontiguousarray(np.asarray(day_end, dtype=np.int64))
     nd = de.shape[0]
     cap = n // 2 + 4
+    if n > 0:
+        cap = min(cap, int(np.count_nonzero(eb)) + 2)
+    cap = max(cap, 1)
     day_eq = np.full(nd, np.nan, dtype=np.float64)
     pnls = np.empty(cap, dtype=np.float64)
     ei = np.empty(cap, dtype=np.int64)
@@ -2263,11 +2313,15 @@ def options_simulate(
         cap, ctypes.byref(nt), ctypes.byref(dd), ctypes.byref(dur),
     )
     k = int(nt.value)
+
+    def _cut(a):
+        return a[:k].copy() if (k * 4 < a.shape[0]) else a[:k]
+
     return {
-        "day_eq": day_eq, "pnls": pnls[:k].copy(), "entry_idx": ei[:k].copy(),
-        "exit_idx": xi[:k].copy(), "reason": reason[:k].astype(np.int8),
-        "entry_value": ev[:k].copy(), "exit_value": xv[:k].copy(),
-        "fees": fees[:k].copy(), "n_trades": k,
+        "day_eq": day_eq, "pnls": _cut(pnls), "entry_idx": _cut(ei),
+        "exit_idx": _cut(xi), "reason": _cut(reason).astype(np.int8, copy=False),
+        "entry_value": _cut(ev), "exit_value": _cut(xv),
+        "fees": _cut(fees), "n_trades": k,
         "max_drawdown_pct": float(dd.value),
         "max_drawdown_duration_bars": int(dur.value),
     }

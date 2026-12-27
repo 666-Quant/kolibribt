@@ -16,6 +16,10 @@
   expiry payoff, vectorised/lazy trade tables, Rust monthly-return and drawdown
   episode kernels, Rust per-trial validation Sharpes, AVX2 exact-size dense
   scans / boolean signal bitset prep; 71 pytest tests.
+- Performance (5th pass): parallel selective-field CSV parser and projection,
+  split fused L2 feature kernel with contiguous output slab, Rust batch sweep
+  stats/daily-return matrix, exact-size options trade buffers, multi-batch
+  Feather accumulation sizing; 74 pytest tests.
 
 ## 0.13.0
 - **Legacy JIT/Python backend removed**; the native Rust core is the only

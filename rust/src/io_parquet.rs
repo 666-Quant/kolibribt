@@ -244,8 +244,9 @@ pub fn read_feather_table_proj(path: &str, wanted: Option<&[String]>) -> Result<
             return Ok(t);
         }
     }
+    let total_rows: usize = batches.iter().map(|b| b.num_rows()).sum();
     let iter = batches.into_iter().map(Ok::<arrow_array::RecordBatch, String>);
-    Ok(feed_batches(fields, iter, 1024))
+    Ok(feed_batches(fields, iter, total_rows))
 }
 
 unsafe fn write_bin(bin: &[u8], out_ptr: *mut *mut u8, out_len: *mut usize) -> i32 {

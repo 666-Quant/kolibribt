@@ -626,7 +626,7 @@ def simulate_options(
         prem_arr = np.ascontiguousarray(np.stack(prem_list, axis=0))
     outs = _rust.options_simulate(
         prem_arr, signs, qty_abs, mults, np.asarray(expiries, dtype=np.int64),
-        ent.astype(np.uint8), ext.astype(np.uint8), de,
+        ent, ext, de,
         float(init_cash), float(total_fee_one_side), float(slippage_frac),
         int(latency_events),
     )

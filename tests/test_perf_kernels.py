@@ -748,3 +748,106 @@ def test_sweep_validation_report_native_column_sharpes(monkeypatch):
         assert fast[k] == slow[k]
     assert fast["pbo"] == slow["pbo"]
     assert fast["dsr"] == slow["dsr"]
+
+
+def test_csv_projection_parallel_large_file_and_quotes(tmp_path):
+    pytest.importorskip("pandas")
+    pd = pytest.importorskip("pandas")
+    rng = np.random.default_rng(61)
+    n = 70_000
+    df = pd.DataFrame({
+        "ts": np.arange(n, dtype=np.int64) * 1_000_000_000,
+        "open": 100 + rng.normal(0, 1, n), "high": 101 + rng.normal(0, 1, n),
+        "low": 99 + rng.normal(0, 1, n), "close": 100 + rng.normal(0, 1, n),
+        "feat": rng.normal(size=n),
+        **{f"x{i}": rng.normal(size=n) for i in range(8)},
+    })
+    p = tmp_path / "large.csv"
+    df.to_csv(p, index=False)
+    assert p.stat().st_size > 4 * 1024 * 1024  # exercises parallel chunk parser
+    out = kbt.io.load_csv(p, columns=["open", "high", "low", "close", "feat"])
+    assert set(out) == {"open", "high", "low", "close", "feat"}
+    np.testing.assert_allclose(out["open"], df["open"].to_numpy(), rtol=0, atol=1e-12)
+    np.testing.assert_allclose(out["close"], df["close"].to_numpy(), rtol=0, atol=1e-12)
+    np.testing.assert_allclose(out["feat"], df["feat"].to_numpy(), rtol=0, atol=1e-12)
+    # quoted fields + whitespace in the small single-thread path
+    q = tmp_path / "quoted.csv"
+    q.write_text(
+        'ts_event,open,high,low,close,feat\n'
+        '1700000000000000000," 100.5 ","101.0", 99.25 ,"100.75", 0.5\n'
+        '1700000001000000000,101,102,100,101.5,\n',
+        encoding="utf-8",
+    )
+    qo = kbt.io.load_csv(q)
+    np.testing.assert_allclose(qo["open"], [100.5, 101.0])
+    np.testing.assert_allclose(qo["close"], [100.75, 101.5])
+    np.testing.assert_allclose(qo["feat"], [0.5, np.nan], equal_nan=True)
+
+
+def test_io_multibatch_feather_projection(tmp_path):
+    pa = pytest.importorskip("pyarrow")
+    import pyarrow as pa  # noqa: F401
+    import pyarrow.feather as feather
+    import kolibribt.io as kio
+    rng = np.random.default_rng(67)
+    cols = {
+        "ts_event": np.arange(300, dtype=np.int64) * 1_000_000_000,
+        "open": rng.normal(100, 1, 300), "high": rng.normal(101, 1, 300),
+        "low": rng.normal(99, 1, 300), "close": rng.normal(100, 1, 300),
+        "feat": rng.normal(size=300),
+        **{f"x{i}": rng.normal(size=300) for i in range(5)},
+    }
+    tbl = pa.table(cols)
+    batches = tbl.to_batches(max_chunksize=100)
+    p = tmp_path / "multi.feather"
+    with pa.OSFile(str(p), "wb") as sink:
+        with pa.ipc.new_file(sink, tbl.schema) as writer:
+            for b in batches:
+                writer.write_batch(b)
+    raw = kio._read_table(p, format="feather", columns=["open", "high", "low", "close", "feat"])
+    assert set(raw) == {"open", "high", "low", "close", "feat"}
+    np.testing.assert_allclose(raw["close"], cols["close"], rtol=0, atol=1e-12)
+    np.testing.assert_allclose(raw["feat"], cols["feat"], rtol=0, atol=1e-12)
+
+
+def test_metric_stats_batch_and_daily_returns_matrix_match_fallback(monkeypatch):
+    if not (_rust.available() and hasattr(_rust, "metric_stats_batch")):
+        pytest.skip("native batch metrics unavailable")
+    import kolibribt.metrics as met
+    from kolibribt import _rust as rustmod
+    data, de = _data(2500, 71)
+    st = (
+        kbt.Strategy.create("batch")
+        .long_entry("microprice_dev > thr").short_entry("microprice_dev < -thr")
+        .long_exit("microprice_dev < 0.0").short_exit("microprice_dev > 0.0")
+        .params(thr=[0.3, 0.6, 0.9])
+    )
+    sw_fast = st.sweep(data, day_end=de, workers=2)
+    fast_records = sw_fast.to_records()
+    fast_stats = [dict(r.stats()) for r in sw_fast.results]
+    sw_slow = st.sweep(data, day_end=de, workers=2)
+    monkeypatch.delattr(rustmod, "metric_stats_batch")
+    slow_records = sw_slow.to_records()
+    assert len(fast_records) == len(slow_records)
+    for a, b in zip(fast_records, slow_records):
+        assert set(a) == set(b)
+        for k in a:
+            if isinstance(a[k], float):
+                assert a[k] == pytest.approx(b[k], abs=1e-12)
+            else:
+                assert a[k] == b[k]
+    # batch daily returns matrix matches per-result daily_returns
+    eqs = [np.asarray(r.day_eq, dtype=np.float64) for r in sw_fast.results]
+    ln = min(len(e) for e in eqs)
+    matrix = rustmod.metric_daily_returns_matrix(eqs, ln, 1.0)
+    assert matrix is not None and matrix.shape == (ln, len(eqs))
+    for j, eq in enumerate(eqs):
+        exp = met.daily_returns(eq[:ln], base=1.0)
+        np.testing.assert_allclose(matrix[:, j], exp, rtol=0, atol=1e-15)
+    # validation report matrix path matches fallback
+    fast_rep = sw_fast.validation_report(n_splits=4, max_combos=8)
+    sw2 = st.sweep(data, day_end=de, workers=2)
+    monkeypatch.delattr(rustmod, "metric_daily_returns_matrix")
+    slow_rep = sw2.validation_report(n_splits=4, max_combos=8)
+    assert fast_rep["pbo"] == slow_rep["pbo"]
+    assert fast_rep["var_sr"] == pytest.approx(slow_rep["var_sr"], abs=1e-15)

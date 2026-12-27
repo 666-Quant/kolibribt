@@ -413,13 +413,8 @@ mod tests {
 /// One-call metrics bundle used by `metrics.stats()`.
 /// Output layout: trade_stats[0..11], total_return, cagr, sharpe, sortino,
 /// calmar, max_drawdown, drawdown_duration, distribution_stats[0..6].
-#[no_mangle]
-pub unsafe extern "C" fn kbt_metric_stats_bundle(
-    eq: *const f64, n_eq: usize, pnls: *const f64, n_pnls: usize, out: *mut f64,
-) {
-    let eq_s = s_f64(eq, n_eq);
-    let p_s = if n_pnls > 0 && !pnls.is_null() { std::slice::from_raw_parts(pnls, n_pnls) } else { &[] };
-    let out_s = std::slice::from_raw_parts_mut(out, 24);
+pub fn stats_bundle_core(eq_s: &[f64], p_s: &[f64], out_s: &mut [f64; 24]) {
+    let n_eq = eq_s.len();
     let mut dret = vec![0.0f64; n_eq];
     daily_returns(eq_s, 1.0, &mut dret);
     let mut ts = [0.0f64; 11];
@@ -435,4 +430,70 @@ pub unsafe extern "C" fn kbt_metric_stats_bundle(
     out_s[16] = max_drawdown(eq_s);
     out_s[17] = drawdown_duration(eq_s) as f64;
     out_s[18..24].copy_from_slice(&ds);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_metric_stats_bundle(
+    eq: *const f64, n_eq: usize, pnls: *const f64, n_pnls: usize, out: *mut f64,
+) {
+    let eq_s = s_f64(eq, n_eq);
+    let p_s = if n_pnls > 0 && !pnls.is_null() { std::slice::from_raw_parts(pnls, n_pnls) } else { &[] };
+    let mut o = [0.0f64; 24];
+    stats_bundle_core(eq_s, p_s, &mut o);
+    let out_s = std::slice::from_raw_parts_mut(out, 24);
+    out_s.copy_from_slice(&o);
+}
+
+/// Batch metrics bundles for sweeps: ragged equity/pnl pointers -> n x 24 matrix.
+#[no_mangle]
+pub unsafe extern "C" fn kbt_metric_stats_batch(
+    n_results: usize,
+    eq_ptrs: *const *const f64, eq_lens: *const usize,
+    pnl_ptrs: *const *const f64, pnl_lens: *const usize,
+    out: *mut f64,
+) {
+    if n_results == 0 { return; }
+    let eptrs = std::slice::from_raw_parts(eq_ptrs, n_results);
+    let elens = std::slice::from_raw_parts(eq_lens, n_results);
+    let pptrs = std::slice::from_raw_parts(pnl_ptrs, n_results);
+    let plens = std::slice::from_raw_parts(pnl_lens, n_results);
+    let out_s = std::slice::from_raw_parts_mut(out, n_results * 24);
+    for k in 0..n_results {
+        let eq_s = if !eptrs[k].is_null() && elens[k] > 0 {
+            std::slice::from_raw_parts(eptrs[k], elens[k])
+        } else { &[] };
+        let p_s = if !pptrs[k].is_null() && plens[k] > 0 {
+            std::slice::from_raw_parts(pptrs[k], plens[k])
+        } else { &[] };
+        let mut o = [0.0f64; 24];
+        stats_bundle_core(eq_s, p_s, &mut o);
+        out_s[k * 24..(k + 1) * 24].copy_from_slice(&o);
+    }
+}
+
+/// Daily-return matrix (ln x n_results, C-order) for sweep validation reports.
+#[no_mangle]
+pub unsafe extern "C" fn kbt_metric_daily_returns_matrix(
+    n_results: usize,
+    eq_ptrs: *const *const f64, eq_lens: *const usize,
+    ln: usize, base: f64, out: *mut f64,
+) {
+    if n_results == 0 || ln == 0 { return; }
+    let eptrs = std::slice::from_raw_parts(eq_ptrs, n_results);
+    let elens = std::slice::from_raw_parts(eq_lens, n_results);
+    let out_s = std::slice::from_raw_parts_mut(out, ln * n_results);
+    let mut tmp = vec![0.0f64; ln];
+    for j in 0..n_results {
+        let take = ln.min(elens[j]);
+        let eq = std::slice::from_raw_parts(eptrs[j], take);
+        // daily_returns writes using base for first value; tail beyond take stays from previous iteration,
+        // so always fill the first `take` values and zero the remainder (take == ln in normal sweeps).
+        daily_returns(eq, base, &mut tmp[..take]);
+        for i in 0..take {
+            out_s[i * n_results + j] = tmp[i];
+        }
+        for i in take..ln {
+            out_s[i * n_results + j] = 0.0;
+        }
+    }
 }

@@ -44,13 +44,14 @@ def _normalize_columns(raw: dict[str, Any], *, drop: Iterable[str] = ()) -> dict
             continue
         if arr.ndim != 1:
             continue
-        if arr.dtype.kind in ("i", "u", "f", "b"):
+        kind = arr.dtype.kind
+        if kind in ("i", "u", "f", "b"):
             if name == "ts_event":
-                out[name] = np.asarray(arr, dtype=np.int64).reshape(-1)
+                out[name] = np.ascontiguousarray(arr, dtype=np.int64).reshape(-1)
             else:
                 out[name] = np.ascontiguousarray(arr, dtype=np.float64)
-        elif np.issubdtype(arr.dtype, np.datetime64) and name == "ts_event":
-            out[name] = arr.astype("datetime64[ns]").astype(np.int64)
+        elif kind == "M" and name == "ts_event":
+            out[name] = np.ascontiguousarray(arr.astype("datetime64[ns]").astype(np.int64))
     return out
 
 
@@ -68,7 +69,9 @@ def to_frame(data: Any) -> dict[str, np.ndarray]:
     for key in _REQUIRED:
         if key not in frame:
             raise ValueError(f"bar frame is missing required column {key!r}")
-        frame[key] = np.ascontiguousarray(frame[key], dtype=np.float64)
+        arr = frame[key]
+        if arr.dtype != np.float64 or not arr.flags.c_contiguous:
+            frame[key] = np.ascontiguousarray(arr, dtype=np.float64)
     n = frame["close"].shape[0]
     for key in _REQUIRED:
         if frame[key].shape[0] != n:

@@ -9,11 +9,11 @@ C ABI shared library (`kolibribt/_native/libkolibribt_core.so|dylib|dll`).
 | Module | Contents |
 |---|---|
 | `rust/src/lib.rs` | bar bitset scan, fast simulator, parallel threshold sweep, advanced bar kernel (trailing/breakeven/time/partial/sizing/limit-stop) |
-| `rust/src/tick.rs` | microprice, spread, OBI, depth imbalance, OFI, trade-flow imbalance, trade delta, depth VWAP, single-call fused `kbt_l2_features` bundle, tick/quote & L2 depth-sweep simulators |
+| `rust/src/tick.rs` | microprice, spread, OBI, depth imbalance, OFI, trade-flow imbalance, trade delta, depth VWAP, single-call fused `kbt_l2_features` bundle (one row-feature pass + trade kernels), tick/quote & L2 depth-sweep simulators |
 | `rust/src/indicators.rs` | technical indicators: shift/diff/change, rolling mean/std/min/max, zscore, ema/wma/rsi, true range/ATR, VWAP, Bollinger, cross, clip |
-| `rust/src/metrics.rs` | daily returns, Sharpe/Sortino/Calmar, drawdown/duration, profit factor, trade & distribution stats, alpha/beta, monthly return grouping, drawdown episode extraction |
+| `rust/src/metrics.rs` | daily returns, Sharpe/Sortino/Calmar, drawdown/duration, profit factor, trade & distribution stats, alpha/beta, monthly return grouping, drawdown episode extraction, batch stats bundles and daily-return matrices |
 | `rust/src/io_parquet.rs` | pure-Rust Parquet reader (arrow-rs; numeric/bool/timestamp columns) |
-| `rust/src/io_csv.rs` | pure-Rust CSV parser (numeric/ts columns -> JSON arrays) |
+| `rust/src/io_csv.rs` | streaming/parallel chunked CSV parser with selective field parsing and column projection |
 | `rust/src/validation.rs` | expected max Sharpe, Deflated Sharpe, PBO/CSCV, block-bootstrap Monte Carlo, per-trial column Sharpes |
 | `rust/src/strategy.rs` | single-symbol, multi-symbol portfolio and parallel walk-forward orchestration: rule strings -> bitsets -> advanced kernel (C ABI, Rust-managed result buffers) |
 | `rust/src/simd.rs` | runtime-dispatched AVX2 kernels (rules, metrics, indicators, tick, options marks) with scalar fallbacks |
@@ -83,8 +83,12 @@ can be reproduced with the command in the repo root.
   `kbt_count_bits` remove remaining hot Python loops while preserving
   parity-tested semantics.
 - `kbt_io_open_proj` pushes column selection into Parquet/Feather readers and
-  the CSV parser; `kbt_l2_features` computes the whole L2 feature bundle in one
-  call.
+  the CSV parser; large CSV files are split at line boundaries and parsed in
+  parallel chunks with an ordered merge. `kbt_l2_features` computes the whole
+  L2 feature bundle in one call.
+- `kbt_metric_stats_batch` computes ragged sweep stats bundles in one call and
+  `kbt_metric_daily_returns_matrix` builds the validation return matrix in Rust;
+  `SweepResult` analysis paths compute uncached stats through the batch API.
 - AVX2 two-pass dense index scans (`kbt_scan_indices_count_*` /
   `kbt_scan_indices_fill_*`), `kbt_bitsets_symmetric_f64/f32` and
   `kbt_prepare_signal_bits` / `_indices_*` use exact-size output allocation;

@@ -310,7 +310,38 @@ class SweepResult:
     def __iter__(self):
         return iter(self.results)
 
+    def _ensure_stats(self) -> None:
+        """Compute uncached Result.stats() dicts, batching through Rust when possible."""
+        missing = [r for r in self.results if r._stats is None]
+        if not missing:
+            return
+        if len(missing) > 1 and hasattr(_rust, "metric_stats_batch") and hasattr(_rust.load_library(), "kbt_metric_stats_batch"):
+            eligible = []
+            eqs = []
+            pnls = []
+            for r in missing:
+                eq = np.asarray(r.day_eq, dtype=np.float64)
+                if eq.ndim == 1 and eq.flags.c_contiguous and eq.size > 0 and r.pnls.flags.c_contiguous:
+                    eligible.append(r)
+                    eqs.append(eq)
+                    pnls.append(np.asarray(r.pnls, dtype=np.float64))
+            if eligible:
+                raw = _rust.metric_stats_batch(eqs, pnls)
+                if raw is not None:
+                    for r, row in zip(eligible, raw):
+                        st = _metrics._stats_from_bundle(
+                            row, int(len(r.day_eq)),
+                            max_drawdown_pct=r.max_drawdown_pct,
+                            max_drawdown_duration_bars=r.max_drawdown_duration_bars,
+                        )
+                        st["params"] = dict(r.params)
+                        r._stats = st
+        for r in missing:
+            if r._stats is None:
+                r.stats()
+
     def to_records(self) -> list[dict[str, Any]]:
+        self._ensure_stats()
         rows = []
         for r in self.results:
             st = r.stats()
@@ -333,6 +364,7 @@ class SweepResult:
     def best(self, metric: str = "net_sharpe", *, minimize: bool = False) -> Result | None:
         if not self.results:
             return None
+        self._ensure_stats()
         def key(r: Result):
             v = r.stats().get(metric)
             if v is None:
@@ -341,6 +373,7 @@ class SweepResult:
         return min(self.results, key=key) if minimize else max(self.results, key=key)
 
     def heatmap(self, x: str, y: str, metric: str = "net_sharpe"):
+        self._ensure_stats()
         xs = self.grid.get(x, [])
         ys = self.grid.get(y, [])
         grid = {xv: {} for xv in xs}
@@ -358,6 +391,7 @@ class SweepResult:
             return grid
 
     def top(self, n: int = 10, metric: str = "net_sharpe", *, minimize: bool = False) -> list[Result]:
+        self._ensure_stats()
         return sorted(
             self.results,
             key=lambda r: (
@@ -374,6 +408,7 @@ class SweepResult:
         """Plateau score: mean metric of self + immediate grid neighbours."""
         if not self.results:
             return []
+        self._ensure_stats()
         results = self.results
         keys = [self._row_key(r) for r in results]
         idx_map: dict[tuple, int] = {k: i for i, k in enumerate(keys)}
@@ -420,6 +455,8 @@ class SweepResult:
 
     def top_configs(self, n: int = 10, metric: str = "net_sharpe", *, by: str = "metric") -> list[dict[str, Any]]:
         """Top parameter combos by metric or plateau score (``by='plateau'``)."""
+        if self.results:
+            self._ensure_stats()
         if by == "plateau":
             rows = self.robustness(metric)
         else:
@@ -445,13 +482,18 @@ class SweepResult:
         seed: int = 42,
     ) -> dict[str, Any]:
         """PBO (CSCV) across the sweep's daily return matrix + DSR of the best result."""
-        rets = []
-        for r in self.results:
-            rets.append(_metrics.daily_returns(r.day_eq, base=1.0))
-        if not rets:
+        if not self.results:
             return {"pbo": None, "note": "empty sweep"}
-        ln = min(len(x) for x in rets)
-        mat = np.stack([x[:ln] for x in rets], axis=1)
+        self._ensure_stats()
+        ln = min(len(r.day_eq) for r in self.results)
+        mat = None
+        if (hasattr(_rust, "metric_daily_returns_matrix")
+                and hasattr(_rust.load_library(), "kbt_metric_daily_returns_matrix")
+                and all(np.asarray(r.day_eq, dtype=np.float64).flags.c_contiguous for r in self.results)):
+            mat = _rust.metric_daily_returns_matrix([r.day_eq for r in self.results], ln, 1.0)
+        if mat is None:
+            rets = [_metrics.daily_returns(r.day_eq, base=1.0) for r in self.results]
+            mat = np.stack([x[:ln] for x in rets], axis=1)
         pbo = _val.pbo_cscv(
             mat, n_splits=n_splits, purge_days=purge_days,
             embargo_days=embargo_days, max_combos=max_combos, seed=seed,

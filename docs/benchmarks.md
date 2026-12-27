@@ -119,3 +119,27 @@ option-premium preparation/settlement and expiry payoff (`kbt_options_prepare_pr
 monthly-return aggregation and drawdown-episode extraction, Rust per-trial
 Sharpes for sweep validation, and AVX2 two-pass dense index scans + boolean
 signal bitset preparation with exact-size output allocation.
+
+
+Fifth pass (measured against commit `a2e3f49`, same machine; synthetic timing data):
+
+| workload | before | after | speedup |
+| --- | ---: | ---: | ---: |
+| CSV projected load (100k × 32 cols → 5 cols) | 128.6 ms | 52.3 ms | **~2.46× faster** |
+| L2 feature bundle (200k × 5 levels + trades) | 21.2 ms | 9.8 ms | **~2.16× faster** |
+| `SweepResult.to_records()` cold stats (300 combos) | 18.5 ms | 11.2 ms | **~1.66× faster** |
+| `SweepResult.robustness()` cold stats (300 combos) | 22.1 ms | 15.2 ms | **~1.46× faster** |
+| `SweepResult.validation_report()` cold stats (300 combos) | 23.4 ms | 12.4 ms | **~1.89× faster** |
+| `SweepResult.validation_report()` warm (300 combos) | 6.4 ms | 2.3 ms | **~2.84× faster** |
+| options model-priced / explicit (200k × 4 legs) | 32.6 / 5.2 ms | 34.9 / 5.5 ms | ~unchanged (compute/wrapper floor) |
+
+This pass adds a parallel CSV chunk parser that selects requested fields while
+splitting lines (`BufReader` per chunk + ordered merge), splits the fused L2
+feature kernel so the row-feature loop optimizes independently, uses a single
+contiguous output slab for L2 features, adds Rust batch sweep metrics and
+daily-return matrices (`kbt_metric_stats_batch`,
+`kbt_metric_daily_returns_matrix`), allocates the exact output size in
+`kbt_option_simulate`/`OptionResult` for sparse trade logs, sizes multi-batch
+Feather accumulation from actual row counts, and trims a redundant NumPy copy
+in `io.to_frame`. Options BS pricing remains compute-bound; the small explicit
+path is dominated by premium preparation + simulation at the ~5 ms level.

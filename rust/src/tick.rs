@@ -532,6 +532,61 @@ pub unsafe extern "C" fn kbt_spread_ticks(bid: *const f64, ask: *const f64, n: u
 
 
 #[allow(clippy::too_many_arguments)]
+unsafe fn l2_row_features_core(
+    bpx: &[f64], bsz: &[f64], apx: &[f64], asz: &[f64],
+    n: usize, levels: usize, tick_size: f64,
+    mid_o: &mut [f64], mp_o: &mut [f64], dev_o: &mut [f64], spread_o: &mut [f64],
+    st_o: &mut [f64], obi_o: &mut [f64], depth_o: &mut [f64], ofi_o: &mut [f64],
+) {
+    let tick_ok = !(tick_size <= 0.0);
+    for i in 0..n {
+        let base = i * levels;
+        let b = bpx[base];
+        let a = apx[base];
+        let bs = bsz[base];
+        let az = asz[base];
+        let mid = 0.5 * (b + a);
+        mid_o[i] = mid;
+        let sp = a - b;
+        spread_o[i] = sp;
+        st_o[i] = if tick_ok { sp / tick_size } else { 0.0 };
+        let denom = bs + az;
+        let valid = denom > 0.0 && denom.is_finite();
+        let mp = if valid { (b * az + a * bs) / denom } else { mid };
+        mp_o[i] = mp;
+        dev_o[i] = mp - mid;
+        obi_o[i] = if valid { (bs - az) / denom } else { 0.0 };
+        let mut bsum = 0.0f64;
+        let mut asum = 0.0f64;
+        for l in 0..levels {
+            let v = bsz[base + l];
+            if v.is_finite() && v > 0.0 { bsum += v; }
+            let v = asz[base + l];
+            if v.is_finite() && v > 0.0 { asum += v; }
+        }
+        let dden = bsum + asum;
+        depth_o[i] = if dden > 0.0 { (bsum - asum) / dden } else { 0.0 };
+        let ofi = if i == 0 {
+            0.0
+        } else {
+            let prev = base - levels;
+            let pb = bpx[prev];
+            let pa = apx[prev];
+            let pbs = bsz[prev];
+            let pas = asz[prev];
+            let mut db = 0.0;
+            if b >= pb { db += bs; }
+            if b <= pb { db -= pbs; }
+            let mut da = 0.0;
+            if a <= pa { da += az; }
+            if a >= pa { da -= pas; }
+            db - da
+        };
+        ofi_o[i] = ofi;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 #[no_mangle]
 pub unsafe extern "C" fn kbt_l2_features(
     bid_px: *const f64, bid_sz: *const f64, ask_px: *const f64, ask_sz: *const f64,
@@ -541,41 +596,23 @@ pub unsafe extern "C" fn kbt_l2_features(
     out_spread_ticks: *mut f64, out_obi: *mut f64, out_depth: *mut f64, out_ofi: *mut f64,
     out_tfi: *mut f64, out_delta: *mut f64,
 ) {
+    if n == 0 || levels == 0 { return; }
     let bpx = s_f64(bid_px, n * levels);
     let bsz = s_f64(bid_sz, n * levels);
     let apx = s_f64(ask_px, n * levels);
     let asz = s_f64(ask_sz, n * levels);
-    let mid = m_f64(out_mid, n);
-    let mp = m_f64(out_mp, n);
-    let dev = m_f64(out_dev, n);
-    let spread = m_f64(out_spread, n);
-    let bid0 = vec![0.0f64; n];
-    let ask0 = vec![0.0f64; n];
-    let bsz0 = vec![0.0f64; n];
-    let asz0 = vec![0.0f64; n];
-    // SAFETY: local vectors are exclusively owned and converted to slices via raw parts below.
-    let mut bid0 = bid0;
-    let mut ask0 = ask0;
-    let mut bsz0 = bsz0;
-    let mut asz0 = asz0;
-    for i in 0..n {
-        let base = i * levels;
-        let b = bpx[base];
-        let a = apx[base];
-        bid0[i] = b;
-        ask0[i] = a;
-        bsz0[i] = bsz[base];
-        asz0[i] = asz[base];
-        let m = 0.5 * (b + a);
-        mid[i] = m;
-        spread[i] = a - b;
-    }
-    microprice_core(&bid0, &ask0, &bsz0, &asz0, mp);
-    for i in 0..n { dev[i] = mp[i] - mid[i]; }
-    spread_ticks_core(&bid0, &ask0, tick_size, m_f64(out_spread_ticks, n));
-    imbalance_core(&bsz0, &asz0, m_f64(out_obi, n));
-    depth_imbalance_core(&bsz, &asz, n, levels, m_f64(out_depth, n));
-    ofi_core(&bid0, &ask0, &bsz0, &asz0, m_f64(out_ofi, n));
+    let mid_o = m_f64(out_mid, n);
+    let mp_o = m_f64(out_mp, n);
+    let dev_o = m_f64(out_dev, n);
+    let spread_o = m_f64(out_spread, n);
+    let st_o = m_f64(out_spread_ticks, n);
+    let obi_o = m_f64(out_obi, n);
+    let depth_o = m_f64(out_depth, n);
+    let ofi_o = m_f64(out_ofi, n);
+    l2_row_features_core(
+        bpx, bsz, apx, asz, n, levels, tick_size,
+        mid_o, mp_o, dev_o, spread_o, st_o, obi_o, depth_o, ofi_o,
+    );
     if has_trade != 0 && !trade_size.is_null() && !trade_side.is_null() {
         let ts = s_f64(trade_size, n);
         let td = s_f64(trade_side, n);
