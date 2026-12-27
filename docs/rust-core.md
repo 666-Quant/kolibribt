@@ -72,9 +72,14 @@ can be reproduced with the command in the repo root.
 - `kbt_strategy_sweep_run` runs generic (non-threshold-template) sweeps in a Rust
   worker pool with cached static rule bitsets; result, sweep and threshold-sweep
   buffers are exposed as zero-copy NumPy views owned by a Rust handle.
+- `kbt_multi_sweep_run` moves multi-symbol `sweep`/`random_sweep` combo loops
+  into a Rust worker pool (cached per-symbol blocks/static rule bitsets,
+  zero-copy result handle).
 - `kbt_prepare_blocks`, `kbt_metric_stats_bundle`, `kbt_right_mask_s`,
-  `kbt_options_model_prices` and `kbt_trading_day_chicago` remove remaining hot
-  Python loops while preserving parity-tested semantics.
+  `kbt_options_model_prices`, `kbt_trading_day_chicago`, `kbt_pack_bits` and
+  `kbt_bits_from_indices` remove remaining hot Python loops while preserving
+  parity-tested semantics; `Result.trades()` uses a vectorised columnar pandas
+  frame path.
 
 ## Native benchmark snapshot
 

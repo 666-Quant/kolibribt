@@ -249,6 +249,12 @@ def _configure(lib: ctypes.CDLL) -> None:
         lib.kbt_trading_day_chicago.argtypes = [vp, sz, ctypes.c_int64, vp, vp, vp, vp]
         lib.kbt_trading_day_chicago.restype = ctypes.c_int32
 
+    if hasattr(lib, "kbt_pack_bits"):
+        lib.kbt_pack_bits.argtypes = [vp, sz, vp]
+        lib.kbt_pack_bits.restype = None
+        lib.kbt_bits_from_indices.argtypes = [vp, sz, sz, vp]
+        lib.kbt_bits_from_indices.restype = None
+
 def io_parquet_available() -> bool:
     lib = load_library()
     return lib is not None and hasattr(lib, "kbt_io_parquet_to_bin")
@@ -352,6 +358,17 @@ def _configure_strategy(lib: ctypes.CDLL) -> None:
         lib.kbt_strategy_sweep_pnls_ptr.restype = vp
         lib.kbt_strategy_sweep_free.argtypes = [vp]
         lib.kbt_strategy_sweep_free.restype = None
+    if hasattr(lib, "kbt_multi_sweep_run"):
+        lib.kbt_multi_sweep_run.argtypes = (
+            [sz, vp, vp, vp, vp, vp, vp]
+            + [sz, sz, vp, vp]
+            + [vp, sz] * 4
+            + [vp, vp]
+            + [f64, f64, i64, i32, f64, i32, i64, f64]
+            + [vp] * 16
+            + [sz, vp, sz]
+        )
+        lib.kbt_multi_sweep_run.restype = vp
     if hasattr(lib, "kbt_walk_forward_run"):
         lib.kbt_walk_forward_run.argtypes = (
             [sz, sz, vp, vp, vp, sz, sz]
@@ -580,6 +597,104 @@ def strategy_run_multi(
         "max_drawdown_duration_bars": int(dur.value),
     }
     return out
+
+
+def multi_sweep_run(
+    frames, rule_strings, param_names, param_values, weights, sym_med,
+    contracts, init_cash, max_bars, sizing_mode, size_value,
+    entry_order_type, entry_ttl, partial_frac,
+    sl_c, sl_s, tp_c, tp_s, fee_c, fee_s, slip_c, slip_s,
+    trail_c, trail_s, be_c, be_s, off_c, off_s, tp2_c, tp2_s,
+    workers,
+):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_multi_sweep_run"):
+        raise RuntimeError("Rust multi-symbol sweep runner unavailable")
+    _configure_strategy(lib)
+    S = len(frames)
+    flat_names: list[bytes] = []
+    flat_ptrs: list[int] = []
+    keep: list[np.ndarray] = []
+    sym_n = []
+    sym_ncols = []
+    de_ptrs = []
+    de_lens = []
+    for fr in frames:
+        arrays = []
+        for name in fr["names"]:
+            src = fr["frame"][name] if name in fr["frame"] else fr["columns"][name]
+            arr = np.ascontiguousarray(np.asarray(src, dtype=np.float64).reshape(-1))
+            keep.append(arr)
+            arrays.append(arr)
+        if arrays and any(a.shape[0] != arrays[0].shape[0] for a in arrays):
+            raise ValueError("columns must have the same length")
+        sym_n.append(int(arrays[0].shape[0]) if arrays else 0)
+        sym_ncols.append(len(fr["names"]))
+        for name, arr in zip(fr["names"], arrays):
+            flat_names.append(str(name).encode())
+            flat_ptrs.append(int(arr.ctypes.data))
+        de = np.ascontiguousarray(np.asarray(fr["day_end"], dtype=np.int64).reshape(-1))
+        keep.append(de)
+        de_ptrs.append(int(de.ctypes.data))
+        de_lens.append(int(de.shape[0]))
+    c_n = ctypes.c_size_t
+    names_arr = (ctypes.c_char_p * len(flat_names))(*flat_names) if flat_names else None
+    ptrs_arr = (ctypes.c_void_p * len(flat_ptrs))(*flat_ptrs) if flat_ptrs else None
+    de_ptr_arr = (ctypes.c_void_p * S)(*de_ptrs)
+    p_names = [str(x) for x in param_names]
+    p_name_arr = (ctypes.c_char_p * len(p_names))(*[nm.encode() for nm in p_names]) if p_names else None
+    pv = np.ascontiguousarray(np.asarray(param_values, dtype=np.float64))
+    m = int(pv.shape[0]) if pv.ndim == 2 else 1
+    p_vals = pv.reshape(m, -1)
+    w_arr = np.ascontiguousarray(np.asarray(weights, dtype=np.float64))
+    med_arr = np.ascontiguousarray(np.asarray(sym_med, dtype=np.float64))
+    rules_enc = [str(x or "").encode("utf-8") for x in rule_strings]
+    frac_arrays = [np.ascontiguousarray(np.asarray(a, dtype=np.float64)) for a in (
+        sl_c, sl_s, tp_c, tp_s, fee_c, fee_s, slip_c, slip_s,
+        trail_c, trail_s, be_c, be_s, off_c, off_s, tp2_c, tp2_s,
+    )]
+    err = ctypes.create_string_buffer(2048)
+    handle = lib.kbt_multi_sweep_run(
+        S, (c_n * S)(*sym_n), (c_n * S)(*sym_ncols),
+        ctypes.cast(names_arr, ctypes.c_void_p) if names_arr is not None else 0,
+        ctypes.cast(ptrs_arr, ctypes.c_void_p) if ptrs_arr is not None else 0,
+        ctypes.cast(de_ptr_arr, ctypes.c_void_p), (c_n * S)(*de_lens),
+        m, len(p_names), ctypes.cast(p_name_arr, ctypes.c_void_p) if p_name_arr is not None else 0,
+        int(p_vals.ctypes.data) if p_vals.size else 0,
+        rules_enc[0], len(rules_enc[0]), rules_enc[1], len(rules_enc[1]),
+        rules_enc[2], len(rules_enc[2]), rules_enc[3], len(rules_enc[3]),
+        int(w_arr.ctypes.data), int(med_arr.ctypes.data),
+        float(contracts), float(init_cash), int(max_bars), int(sizing_mode), float(size_value),
+        int(entry_order_type), int(entry_ttl), float(partial_frac),
+        *[int(a.ctypes.data) for a in frac_arrays],
+        int(workers), err, len(err),
+    )
+    if not handle:
+        raise ValueError(err.value.decode("utf-8", "replace") or "multi-symbol sweep error")
+    nd = int(np.asarray(frames[0]["day_end"], dtype=np.int64).reshape(-1).shape[0]) if frames else 0
+    cnt = int(lib.kbt_strategy_sweep_len(handle))
+    if nd > 0 and hasattr(lib, "kbt_strategy_sweep_pnls_ptr"):
+        hval = ctypes.c_void_p(handle).value if not isinstance(handle, int) else handle
+        owner = _StrategySweepOwner(lib, hval)
+        out = []
+        for idx in range(cnt):
+            nt = ctypes.c_int64(0); dd = ctypes.c_double(0.0); dur = ctypes.c_int64(0)
+            lib.kbt_strategy_sweep_meta(handle, idx, ctypes.byref(nt), ctypes.byref(dd), ctypes.byref(dur))
+            k = int(nt.value)
+            eq_ptr = int(lib.kbt_strategy_sweep_day_eq_ptr(handle, idx) or 0)
+            day_eq = _owned_view(eq_ptr, nd, np.float64, owner) if eq_ptr else np.empty(nd, dtype=np.float64)
+            if k > 0:
+                p_ptr = int(lib.kbt_strategy_sweep_pnls_ptr(handle, idx) or 0)
+                pnls = _owned_view(p_ptr, k, np.float64, owner) if p_ptr else np.empty(k, dtype=np.float64)
+            else:
+                pnls = np.empty(0, dtype=np.float64)
+            out.append({
+                "day_eq": day_eq, "pnls": pnls, "n_trades": k,
+                "max_drawdown_pct": float(dd.value), "max_drawdown_duration_bars": int(dur.value),
+            })
+        return out
+    lib.kbt_strategy_sweep_free(handle)
+    raise RuntimeError("zero-copy multi-symbol sweep output unavailable")
 
 
 def strategy_sweep_run(
@@ -851,6 +966,27 @@ def trading_day_chicago(ts: np.ndarray, roll_hour: int):
         return None
     k = int(nd.value)
     return ids, de[:k].copy(), nums[:k].copy()
+
+
+def pack_bits(mask: np.ndarray) -> np.ndarray | None:
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_pack_bits"):
+        return None
+    m = np.ascontiguousarray(np.asarray(mask, dtype=np.bool_).reshape(-1))
+    n = int(m.shape[0])
+    words = np.zeros((n + 63) // 64, dtype=np.uint64)
+    lib.kbt_pack_bits(m.ctypes.data if n else 0, n, words.ctypes.data if words.size else 0)
+    return words
+
+
+def bits_from_indices(idx, n: int) -> np.ndarray | None:
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_bits_from_indices"):
+        return None
+    a = np.ascontiguousarray(np.asarray(idx, dtype=np.int64).reshape(-1))
+    words = np.zeros((int(n) + 63) // 64, dtype=np.uint64)
+    lib.kbt_bits_from_indices(a.ctypes.data if a.size else 0, int(a.shape[0]), int(n), words.ctypes.data if words.size else 0)
+    return words
 
 
 def io_csv_available() -> bool:

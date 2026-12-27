@@ -940,3 +940,185 @@ pub unsafe extern "C" fn kbt_strategy_sweep_pnls_ptr(h: *const StrategySweepHand
 pub unsafe extern "C" fn kbt_strategy_sweep_free(h: *mut StrategySweepHandle) {
     if !h.is_null() { drop(Box::from_raw(h)); }
 }
+
+// ---------------------------------------------------------------------------
+// Multi-symbol generic sweep (Rust combo loop + per-symbol simulation)
+// ---------------------------------------------------------------------------
+struct MultiSweepSym<'a> {
+    n: usize,
+    names: Vec<String>,
+    cols: Vec<&'a [f64]>,
+    de: &'a [i64],
+    hi: Vec<f64>,
+    lo: Vec<f64>,
+    static_bits: [Option<Vec<u64>>; 4],
+    prepared: [Option<rules::PreparedRule>; 4],
+    med: f64,
+}
+
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn kbt_multi_sweep_run(
+    n_symbols: usize,
+    sym_n: *const usize,
+    sym_ncols: *const usize,
+    sym_col_names: *const *const c_char,
+    sym_col_ptrs: *const *const f64,
+    sym_day_end_ptrs: *const *const i64,
+    sym_day_end_lens: *const usize,
+    n_combos: usize,
+    n_params: usize,
+    param_names: *const *const c_char,
+    param_vals: *const f64,
+    le_ptr: *const u8, le_len: usize,
+    lx_ptr: *const u8, lx_len: usize,
+    se_ptr: *const u8, se_len: usize,
+    sx_ptr: *const u8, sx_len: usize,
+    weights: *const f64,
+    sym_med: *const f64,
+    contracts: f64, init_cash: f64, max_bars: i64,
+    sizing_mode: i32, size_value: f64,
+    entry_order_type: i32, entry_ttl: i64, partial_frac: f64,
+    sl_c: *const f64, sl_s: *const f64, tp_c: *const f64, tp_s: *const f64,
+    fee_c: *const f64, fee_s: *const f64, slip_c: *const f64, slip_s: *const f64,
+    trail_c: *const f64, trail_s: *const f64, be_c: *const f64, be_s: *const f64,
+    off_c: *const f64, off_s: *const f64, tp2_c: *const f64, tp2_s: *const f64,
+    workers: usize,
+    err: *mut u8, err_cap: usize,
+) -> *mut StrategySweepHandle {
+    if n_symbols == 0 { set_err(err, err_cap, "no symbols"); return std::ptr::null_mut(); }
+    if n_combos == 0 { set_err(err, err_cap, "empty parameter grid"); return std::ptr::null_mut(); }
+    let get_expr = |p: *const u8, len: usize| -> Result<String, String> {
+        if p.is_null() || len == 0 { return Ok(String::new()); }
+        std::str::from_utf8(slice::from_raw_parts(p, len)).map(|s| s.to_string()).map_err(|_| "invalid UTF-8 rule".to_string())
+    };
+    let exprs = match (get_expr(le_ptr, le_len), get_expr(lx_ptr, lx_len), get_expr(se_ptr, se_len), get_expr(sx_ptr, sx_len)) {
+        (Ok(a), Ok(b), Ok(c), Ok(d)) => [a, b, c, d],
+        (Err(e), _, _, _) | (_, Err(e), _, _) | (_, _, Err(e), _) | (_, _, _, Err(e)) => { set_err(err, err_cap, &e); return std::ptr::null_mut(); }
+    };
+    let mut pnames = Vec::with_capacity(n_params);
+    let pnames_c = if n_params > 0 { slice::from_raw_parts(param_names, n_params) } else { &[] };
+    for p in pnames_c {
+        match cstr(*p) { Ok(s) => pnames.push(s), Err(e) => { set_err(err, err_cap, &e); return std::ptr::null_mut(); } }
+    }
+    let ns = slice::from_raw_parts(sym_n, n_symbols);
+    let ncs = slice::from_raw_parts(sym_ncols, n_symbols);
+    let de_ptrs = slice::from_raw_parts(sym_day_end_ptrs, n_symbols);
+    let de_lens = slice::from_raw_parts(sym_day_end_lens, n_symbols);
+    let meds = slice_f64(sym_med, n_symbols);
+    let w_raw = slice_f64(weights, n_symbols);
+    let w_sum: f64 = w_raw.iter().sum();
+    if !(w_sum > 0.0) { set_err(err, err_cap, "weights must sum to a positive value"); return std::ptr::null_mut(); }
+    let wts: Vec<f64> = w_raw.iter().map(|v| v / w_sum).collect();
+    let mut total_cols = 0usize;
+    for s in 0..n_symbols { total_cols += ncs[s]; }
+    let names_flat = if total_cols > 0 { slice::from_raw_parts(sym_col_names, total_cols) } else { &[] };
+    let ptrs_flat = if total_cols > 0 { slice::from_raw_parts(sym_col_ptrs, total_cols) } else { &[] };
+    let mut syms: Vec<MultiSweepSym> = Vec::with_capacity(n_symbols);
+    let mut off = 0usize;
+    let mut nd_ref = 0usize;
+    for s in 0..n_symbols {
+        let n = ns[s];
+        let nc = ncs[s];
+        let mut names = Vec::with_capacity(nc);
+        let mut cols = Vec::with_capacity(nc);
+        for c in 0..nc {
+            match cstr(names_flat[off + c]) { Ok(nm) => names.push(nm), Err(e) => { set_err(err, err_cap, &e); return std::ptr::null_mut(); } }
+            if ptrs_flat[off + c].is_null() { set_err(err, err_cap, "null column pointer"); return std::ptr::null_mut(); }
+            cols.push(slice::from_raw_parts(ptrs_flat[off + c], n));
+        }
+        off += nc;
+        if cols.len() < 4 { set_err(err, err_cap, "open/high/low/close columns required"); return std::ptr::null_mut(); }
+        if de_ptrs[s].is_null() { set_err(err, err_cap, "null day_end pointer"); return std::ptr::null_mut(); }
+        let de = slice::from_raw_parts(de_ptrs[s], de_lens[s]);
+        if s == 0 { nd_ref = de.len(); }
+        else if de.len() != nd_ref { set_err(err, err_cap, "multi-symbol runs must share the same number of trading days"); return std::ptr::null_mut(); }
+        let (hi, lo) = block_summary(cols[1], cols[2], 128);
+        let (static_bits, prepared) = match precompute_static_rules(&exprs, &names, &cols, &pnames, n, n_params) {
+            Ok(v) => v,
+            Err(e) => { set_err(err, err_cap, &e); return std::ptr::null_mut(); }
+        };
+        syms.push(MultiSweepSym { n, names, cols, de, hi, lo, static_bits, prepared, med: meds[s] });
+    }
+    let pvals_all = slice_f64(param_vals, n_combos * n_params);
+    let slc = slice_f64(sl_c, n_combos); let sls = slice_f64(sl_s, n_combos);
+    let tpc = slice_f64(tp_c, n_combos); let tps = slice_f64(tp_s, n_combos);
+    let fec = slice_f64(fee_c, n_combos); let fes = slice_f64(fee_s, n_combos);
+    let sic = slice_f64(slip_c, n_combos); let sis = slice_f64(slip_s, n_combos);
+    let trc = slice_f64(trail_c, n_combos); let trs = slice_f64(trail_s, n_combos);
+    let bec = slice_f64(be_c, n_combos); let bes = slice_f64(be_s, n_combos);
+    let ofc = slice_f64(off_c, n_combos); let ofs = slice_f64(off_s, n_combos);
+    let t2c = slice_f64(tp2_c, n_combos); let t2s = slice_f64(tp2_s, n_combos);
+    let eval_combo = |k: usize| -> Result<StrategySweepItem, String> {
+        let pv = if n_params > 0 { &pvals_all[k * n_params..(k + 1) * n_params] } else { &[][..] };
+        let nd = nd_ref;
+        let mut port_d = vec![0.0f64; nd];
+        let mut ret_buf = vec![0.0f64; nd];
+        let mut norm_buf = vec![0.0f64; nd];
+        let mut pnls: Vec<f64> = Vec::new();
+        let mut total_nt = 0usize;
+        for (s, sym) in syms.iter().enumerate() {
+            let med = sym.med;
+            let sl = slc[k] + sls[k] / med;
+            let tp = tpc[k] + tps[k] / med;
+            let fee = fec[k] + fes[k] / med;
+            let slip = sic[k] + sis[k] / med;
+            let trail = trc[k] + trs[k] / med;
+            let be = bec[k] + bes[k] / med;
+            let offv = ofc[k] + ofs[k] / med;
+            let tp2 = t2c[k] + t2s[k] / med;
+            let srefs: [Option<&[u64]>; 4] = [sym.static_bits[0].as_deref(), sym.static_bits[1].as_deref(), sym.static_bits[2].as_deref(), sym.static_bits[3].as_deref()];
+            let o = run_strategy_core(
+                &exprs, &sym.names, &sym.cols, sym.n, &pnames, pv, sym.de,
+                contracts, sl, tp, fee, slip, init_cash, trail, be, max_bars,
+                sizing_mode, size_value, entry_order_type, offv, entry_ttl, partial_frac, tp2,
+                false, Some((&sym.hi, &sym.lo, 128)), Some(&srefs), Some(&sym.prepared),
+            )?;
+            if o.day_eq.len() != nd { return Err("symbol day_eq length mismatch".into()); }
+            for i in 0..nd { norm_buf[i] = o.day_eq[i] / init_cash; }
+            crate::simd::daily_returns(&norm_buf, 1.0, &mut ret_buf);
+            let w = wts[s];
+            for i in 0..nd { port_d[i] += ret_buf[i] * w; }
+            pnls.extend_from_slice(&o.pnls[..o.n_trades]);
+            total_nt += o.n_trades;
+        }
+        let mut port_eq = vec![0.0f64; nd];
+        let mut cum = 1.0f64;
+        for i in 0..nd { cum *= 1.0 + port_d[i]; port_eq[i] = cum; }
+        if port_eq[0] != 0.0 {
+            let base = port_eq[0];
+            for v in port_eq.iter_mut() { *v /= base; }
+        }
+        let dd = crate::metrics::max_drawdown(&port_eq);
+        let dur = crate::metrics::drawdown_duration(&port_eq);
+        Ok(StrategySweepItem { day_eq: port_eq, pnls, n_trades: total_nt, dd, dur })
+    };
+    let results: Vec<Mutex<Result<StrategySweepItem, String>>> =
+        (0..n_combos).map(|_| Mutex::new(Err("unset".into()))).collect();
+    let next = AtomicUsize::new(0);
+    let nw = if workers == 0 { 1 } else { workers.min(n_combos).max(1) };
+    if nw <= 1 {
+        for k in 0..n_combos { *results[k].lock().unwrap() = eval_combo(k); }
+    } else {
+        std::thread::scope(|scope| {
+            for _ in 0..nw {
+                let results_ref = &results;
+                let next_ref = &next;
+                let eval_ref = &eval_combo;
+                scope.spawn(move || loop {
+                    let k = next_ref.fetch_add(1, Ordering::Relaxed);
+                    if k >= n_combos { break; }
+                    *results_ref[k].lock().unwrap() = eval_ref(k);
+                });
+            }
+        });
+    }
+    let mut items = Vec::with_capacity(n_combos);
+    for slot in results {
+        match slot.into_inner().unwrap() {
+            Ok(item) => items.push(item),
+            Err(e) => { set_err(err, err_cap, &e); return std::ptr::null_mut(); }
+        }
+    }
+    Box::into_raw(Box::new(StrategySweepHandle { items }))
+}

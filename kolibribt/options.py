@@ -442,6 +442,7 @@ def simulate_options(
 
     # resolve per-leg premium paths
     prem_list: list[np.ndarray] = []
+    prem_arr_model = None
     if premiums is not None:
         if isinstance(premiums, np.ndarray) and premiums.ndim == 1 and len(legs_n) == 1:
             prem_arr = [premiums]
@@ -472,6 +473,7 @@ def simulate_options(
             if vol is None:
                 raise ValueError(f"leg {k}: vol is None and default_vol is None and no premiums given")
             vols.append(float(vol))
+        prem_arr_model = None
         if hasattr(_rust.load_library(), "kbt_options_model_prices"):
             is_call_legs = [leg.right == "call" for leg in legs_n]
             model = _rust.options_model_prices(
@@ -479,7 +481,7 @@ def simulate_options(
                 expiries, float(rate), float(dividend), float(periods_per_year),
                 t_arr,
             )
-            prem_list = [model[k] for k in range(len(legs_n))]
+            prem_arr_model = np.ascontiguousarray(model, dtype=np.float64)
         else:
             for k, leg in enumerate(legs_n):
                 vol = vols[k]
@@ -502,16 +504,6 @@ def simulate_options(
     signs = [leg.sign for leg in legs_n]
     qty_abs = [abs(float(leg.quantity)) * float(contracts) for leg in legs_n]
     mults = [float(leg.multiplier) for leg in legs_n]
-    entry_eff = []
-    exit_eff = []
-    for k, leg in enumerate(legs_n):
-        raw = prem_list[k]
-        if int(signs[k]) > 0:
-            entry_eff.append(raw * (1.0 + float(slippage_frac)))
-            exit_eff.append(raw * (1.0 - float(slippage_frac)))
-        else:
-            entry_eff.append(raw * (1.0 - float(slippage_frac)))
-            exit_eff.append(raw * (1.0 + float(slippage_frac)))
 
     # day boundaries
     if day_end is not None:
@@ -537,7 +529,10 @@ def simulate_options(
     if ts_arr is not None and len(ts_arr) != n:
         raise ValueError("timestamps length must match spot")
 
-    prem_arr = np.ascontiguousarray(np.stack(prem_list, axis=0))
+    if prem_arr_model is not None:
+        prem_arr = prem_arr_model
+    else:
+        prem_arr = np.ascontiguousarray(np.stack(prem_list, axis=0))
     outs = _rust.options_simulate(
         prem_arr, signs, qty_abs, mults, np.asarray(expiries, dtype=np.int64),
         ent.astype(np.uint8), ext.astype(np.uint8), de,

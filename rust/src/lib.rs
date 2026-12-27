@@ -2379,3 +2379,69 @@ pub unsafe extern "C" fn kbt_prepare_blocks(
     }
     0
 }
+
+/// Pack a bool mask (u8 per element) into little-endian u64 bitset words.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn pack_bits_avx2(m: &[u8], words: &mut [u64]) {
+    use std::arch::x86_64::*;
+    let n = m.len();
+    let nw = words.len();
+    let zero = _mm256_setzero_si256();
+    let mut w = 0usize;
+    while w < nw {
+        let base = w * 64;
+        if base + 64 <= n {
+            let v0 = _mm256_loadu_si256(m.as_ptr().add(base) as *const __m256i);
+            let v1 = _mm256_loadu_si256(m.as_ptr().add(base + 32) as *const __m256i);
+            let z0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, zero)) as u32;
+            let z1 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, zero)) as u32;
+            let lo = !z0;
+            let hi = !z1;
+            words[w] = (lo as u64) | ((hi as u64) << 32);
+        } else {
+            let mut word = 0u64;
+            for i in base..base + 64 {
+                if i < n && m[i] != 0 { word |= 1u64 << (i - base); }
+            }
+            words[w] = word;
+        }
+        w += 1;
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_pack_bits(mask: *const u8, n: usize, out: *mut u64) {
+    let nw = (n + 63) / 64;
+    let words = if nw > 0 { std::slice::from_raw_parts_mut(out, nw) } else { &mut [] };
+    if n == 0 || mask.is_null() {
+        for w in words.iter_mut() { *w = 0; }
+        return;
+    }
+    let m = std::slice::from_raw_parts(mask, n);
+    #[cfg(target_arch = "x86_64")]
+    if avx2_available() {
+        pack_bits_avx2(m, words);
+        return;
+    }
+    for w in words.iter_mut() { *w = 0; }
+    for i in 0..n {
+        if m[i] != 0 { words[i >> 6] |= 1u64 << (i & 63); }
+    }
+}
+
+/// Build a little-endian u64 bitset from int64 indices (out-of-range ignored).
+#[no_mangle]
+pub unsafe extern "C" fn kbt_bits_from_indices(idx: *const i64, m: usize, n: usize, out: *mut u64) {
+    let nw = (n + 63) / 64;
+    let words = if nw > 0 { std::slice::from_raw_parts_mut(out, nw) } else { &mut [] };
+    for w in words.iter_mut() { *w = 0; }
+    if m == 0 || idx.is_null() || n == 0 { return; }
+    let a = std::slice::from_raw_parts(idx, m);
+    for &v in a {
+        if v >= 0 && (v as usize) < n {
+            let i = v as usize;
+            words[i >> 6] |= 1u64 << (i & 63);
+        }
+    }
+}

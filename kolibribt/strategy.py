@@ -128,8 +128,44 @@ class Result:
         """
         rows: list[dict[str, Any]] = []
         ta = self.trade_arrays
-        if ta is not None and len(self.pnls) == len(ta.get("entry_idx", ())):
-            for i in range(len(self.pnls)):
+        n_tr = len(self.pnls)
+        if ta is not None and n_tr == len(ta.get("entry_idx", ())):
+            if pandas:
+                try:
+                    import pandas as pd
+
+                    side = np.asarray(ta["side"])
+                    reason = np.asarray(ta["reason"])
+                    entry_idx = np.asarray(ta["entry_idx"], dtype=np.int64)
+                    exit_idx = np.asarray(ta["exit_idx"], dtype=np.int64)
+                    labels = {1: "stop", 2: "take_profit", 3: "signal", 4: "time", 5: "end_of_data", 6: "take_profit_partial"}
+                    if n_tr == 0:
+                        reason_arr = np.empty(0, dtype=object)
+                    elif int(reason.min()) >= 0 and int(reason.max()) <= 6:
+                        lut = np.array([labels.get(i, str(i)) for i in range(7)], dtype=object)
+                        reason_arr = lut[reason]
+                    else:
+                        reason_arr = np.array([labels.get(int(r), str(int(r))) for r in reason], dtype=object)
+                    if ta.get("symbol") is not None:
+                        syms = np.asarray(ta["symbol"], dtype=object)
+                    else:
+                        syms = np.full(n_tr, self.symbol, dtype=object)
+                    data = {
+                        "trade": np.arange(1, n_tr + 1, dtype=np.int64),
+                        "symbol": syms,
+                        "side": np.where(side > 0, "long", "short"),
+                        "entry_idx": entry_idx,
+                        "exit_idx": exit_idx,
+                        "entry_price": np.asarray(ta["entry_price"], dtype=np.float64),
+                        "exit_price": np.asarray(ta["exit_price"], dtype=np.float64),
+                        "reason": reason_arr,
+                        "bars_held": exit_idx - entry_idx,
+                        "pnl": np.asarray(self.pnls, dtype=np.float64),
+                    }
+                    return pd.DataFrame(data)
+                except ImportError:  # pragma: no cover - optional pandas
+                    pass
+            for i in range(n_tr):
                 side = int(ta["side"][i])
                 reason = int(ta["reason"][i])
                 entry_idx = int(ta["entry_idx"][i])
@@ -1133,6 +1169,74 @@ class Strategy:
             ))
         return out
 
+    def _native_multi_sweep_results(
+        self,
+        symbols: list[str],
+        ctxs: list[dict[str, Any]],
+        combos: list[dict[str, Any]],
+        param_names: Sequence[str],
+        workers: int,
+        weights: dict[str, float] | None = None,
+    ) -> list[Result] | None:
+        if not combos:
+            return []
+        if _rust.backend() != "rust":
+            return None
+        if not all(self._rules.get(k) is None or isinstance(self._rules.get(k), str)
+                   for k in ("long_entry", "short_entry", "long_exit", "short_exit")):
+            return None
+        lib = _rust.load_library()
+        if lib is None or not hasattr(lib, "kbt_multi_sweep_run") or not hasattr(_rust, "multi_sweep_run"):
+            return None
+        if weights is None:
+            w = {sym: 1.0 / len(symbols) for sym in symbols}
+        else:
+            tot = float(sum(float(weights.get(sym, 0.0)) for sym in symbols))
+            if tot <= 0:
+                raise ValueError("weights must sum to a positive value")
+            w = {sym: float(weights.get(sym, 0.0)) / tot for sym in symbols}
+        frames_in = []
+        for ctx in ctxs:
+            base = ["open", "high", "low", "close"]
+            names_s = base + [k for k in ctx["columns"] if k not in base]
+            frames_in.append({"names": names_s, "frame": ctx["frame"], "columns": ctx["columns"], "day_end": ctx["day_end"]})
+        comps = [self._fraction_components(p) for p in combos]
+        if param_names:
+            p_vals = np.array([[float(p.get(nm, 0.0)) for nm in param_names] for p in combos], dtype=np.float64)
+        else:
+            p_vals = np.zeros((len(combos), 0), dtype=np.float64)
+        comp_arrs = [[c[j] for c in comps] for j in range(16)]
+        rule_strings = [self._rules.get(k) or "" for k in ("long_entry", "long_exit", "short_entry", "short_exit")]
+        order_type_name, _, ttl_val, pfrac_val, _ = self._order_and_partial(ctxs[0])
+        size_val = self.sizing_value if self.sizing_value is not None else float(self.contracts)
+        size_mode = {"fixed": 0, "risk": 1, "notional": 2, "leverage": 3}.get(self.sizing_mode, 0)
+        order_mode = {"market": 0, "limit": 1, "stop": 2}.get(order_type_name, 0)
+        raw = _rust.multi_sweep_run(
+            frames_in, rule_strings, param_names, p_vals,
+            [w[sym] for sym in symbols], [float(ctx["med_close"]) for ctx in ctxs],
+            float(self.contracts), float(self.init_cash), int(self.max_bars),
+            size_mode, float(size_val), order_mode, int(ttl_val), float(pfrac_val),
+            *comp_arrs, int(workers),
+        )
+        out: list[Result] = []
+        for p, r in zip(combos, raw):
+            out.append(Result(
+                name=self.name,
+                params=dict(p),
+                day_eq=r["day_eq"],
+                pnls=r["pnls"],
+                n_trades=int(r["n_trades"]),
+                max_drawdown_pct=float(r["max_drawdown_pct"]),
+                max_drawdown_duration_bars=int(r["max_drawdown_duration_bars"]),
+                init_cash=float(self.init_cash),
+                day_labels=ctxs[0].get("day_labels"),
+                n_bars=int(ctxs[0]["n"]),
+                extra={"symbols": symbols, "weights": w},
+                trade_arrays=None,
+                symbol=None,
+            ))
+        return out
+
     # ---- multi-symbol helpers ----
     @staticmethod
     def _is_multi(data: Any) -> bool:
@@ -1397,6 +1501,12 @@ class Strategy:
             native_res = self._native_sweep_results(ctx, combos, param_names, workers)
             if native_res is not None:
                 return SweepResult(native_res, names, grid)
+        elif multi and multi_ctxs is not None:
+            native_res = self._native_multi_sweep_results(
+                list(data.keys()), multi_ctxs, combos, param_names, workers, weights=weights,
+            )
+            if native_res is not None:
+                return SweepResult(native_res, names, grid)
 
         def _job(p: dict[str, Any]) -> Result:
             if multi:
@@ -1475,6 +1585,12 @@ class Strategy:
         workers = max(1, min(int(workers), len(combos))) if combos else 1
         if not multi:
             native_res = self._native_sweep_results(ctx, combos, param_names, workers)
+            if native_res is not None:
+                return SweepResult(native_res, names, grid)
+        elif multi and multi_ctxs is not None:
+            native_res = self._native_multi_sweep_results(
+                list(data.keys()), multi_ctxs, combos, param_names, workers, weights=None,
+            )
             if native_res is not None:
                 return SweepResult(native_res, names, grid)
 

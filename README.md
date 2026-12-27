@@ -56,7 +56,7 @@ The native Rust core runs the same semantics across bar, tick/L2 and options eng
 - **Fast sweeps:** batch threshold sweeps over millions of bars with a Rust thread pool.
 - **SIMD kernels:** runtime-dispatched AVX2 paths for rule comparisons/arithmetic, metrics, indicators, tick features and dense options marks (scalar fallback on non-AVX2 CPUs).
 - **Zero-copy IO:** streaming Rust CSV/Parquet/Feather readers expose Rust-owned column buffers directly as NumPy views, avoiding intermediate packed buffers and Python copies.
-- **Rust orchestration:** multi-symbol portfolios, generic sweeps and parallel walk-forward optimisation run their outer symbol/window/combo loops in Rust, with cached static rule bitsets and zero-copy result arrays.
+- **Rust orchestration:** multi-symbol portfolios, single/multi-symbol generic sweeps, random sweeps and parallel walk-forward optimisation run their outer symbol/window/combo loops in Rust, with cached static rule bitsets and zero-copy result arrays.
 - **Rust trading-day grouping:** CME/Chicago DST-aware day buckets from epoch-ns timestamps without pandas on the default path (parity-tested against pandas).
 - **Rust-only engine:** bar, tick/L2, options, indicators, rules, metrics, validation and IO share one C ABI library.
 - **Parity checks:** the pure-Python reference simulator, independent NumPy/Black-Scholes checks and golden Strategy snapshots gate core changes.
@@ -421,6 +421,22 @@ in-place rule arithmetic (Cow column views), Rust Chicago trading-day grouping
 An OFI AVX2 variant was benchmarked but reverted after it measured slower than
 the scalar parallel kernel.
 
+Third pass (measured against commit `b0e368f`, same machine):
+
+| workload | before | after | speedup |
+| --- | ---: | ---: | ---: |
+| multi-symbol sweep (3 symbols × 12 combos × 150k bars) | 76.4 ms | 58.8 ms | ~1.30× |
+| options model-priced backtest (200k bars × 4 legs) | 62.4 ms | 36.1 ms | **~1.73× faster** |
+| `Result.trades()` on 150k-trade log (pandas DataFrame) | 855 ms | 315 ms | **~2.71× faster** |
+| `bits_from_indices` 2M sparse bitset | 3.58 ms | 1.39 ms | **~2.58× faster** |
+
+This pass moves multi-symbol `sweep`/`random_sweep` combo loops into Rust
+(`kbt_multi_sweep_run`, parallel combo pool, cached contexts/blocks/static rule
+bitsets, zero-copy results), removes dead/duplicate premium copies in
+`simulate_options`, vectorises `Result.trades()` into a columnar pandas frame,
+and moves boolean-mask bitset packing/indexing into Rust (AVX2 pack, scalar
+fallback).
+
 ---
 
 ## Project structure
@@ -480,7 +496,7 @@ The suite contains 46 pytest tests covering API, parity/reference checks, rules,
 - [x] Black-Scholes price/greeks/implied vol + multi-leg options backtester
 - [x] Rust CSV/Parquet/Feather IO and binary table transport
 - [x] HTML tearsheet (SVG), optional matplotlib plotting
-- [x] 61 pytest tests + Rust unit tests; GitHub Actions CI and release workflow
+- [x] 63 pytest tests + Rust unit tests; GitHub Actions CI and release workflow
 - [x] 0.13.1 wheel/sdist build, clean-venv wheel smoke tests, mkdocs docs site
 - [x] PyPI 0.13.1 publication and GitHub Release assets
 - [x] version-sync test across package, Rust crate, lockfile and changelog

@@ -414,3 +414,72 @@ def test_zero_copy_result_arrays_owner():
     np.testing.assert_array_equal(keep, expected)
     sw = st.sweep(data, day_end=de, workers=2)
     assert len(sw) == 1
+
+
+def test_multi_symbol_native_sweep_matches_python(monkeypatch):
+    if not (_rust.available() and hasattr(_rust, "multi_sweep_run")):
+        pytest.skip("native multi-symbol sweep unavailable")
+    d1, de = _data(1800, 101)
+    d2, _ = _data(1800, 102)
+    st = (
+        kbt.Strategy.create("msw")
+        .long_entry("microprice_dev > thr").short_entry("microprice_dev < -thr")
+        .long_exit("microprice_dev < 0.0").short_exit("microprice_dev > 0.0")
+        .params(thr=[0.4, 0.9], hold=[10, 20])
+        .stop_loss(fraction=0.002).take_profit(fraction=0.004)
+        .trailing_stop(fraction=0.001).exit_after_bars(25)
+    )
+    weights = {"AAA": 0.6, "BBB": 0.4}
+    native = st.sweep({"AAA": d1, "BBB": d2}, day_end=de, weights=weights, workers=2)
+    lib = _rust.load_library()
+    orig = lib.kbt_multi_sweep_run
+    delattr(lib, "kbt_multi_sweep_run")
+    try:
+        fallback = st.sweep({"AAA": d1, "BBB": d2}, day_end=de, weights=weights, workers=2)
+    finally:
+        setattr(lib, "kbt_multi_sweep_run", orig)
+    assert len(native) == len(fallback) == 4
+    for a, b in zip(native, fallback):
+        assert a.params == b.params
+        assert a.n_trades == b.n_trades
+        np.testing.assert_allclose(a.day_eq, b.day_eq, rtol=0, atol=1e-12)
+        np.testing.assert_allclose(a.pnls, b.pnls, rtol=0, atol=1e-9)
+    r_native = st.random_sweep({"AAA": d1, "BBB": d2}, {"thr": (0.2, 1.4)}, n_samples=3, seed=5, day_end=de, workers=2)
+    delattr(lib, "kbt_multi_sweep_run")
+    try:
+        r_fallback = st.random_sweep({"AAA": d1, "BBB": d2}, {"thr": (0.2, 1.4)}, n_samples=3, seed=5, day_end=de, workers=2)
+    finally:
+        setattr(lib, "kbt_multi_sweep_run", orig)
+    for a, b in zip(r_native, r_fallback):
+        assert a.params == b.params and a.n_trades == b.n_trades
+        np.testing.assert_allclose(a.day_eq, b.day_eq, rtol=0, atol=1e-12)
+
+
+def test_from_signals_bitset_rust_path_and_trades_vectorized():
+    if not _rust.available():
+        pytest.skip("native core missing")
+    n = 200_003
+    mask = (np.arange(n) % 3) == 0
+    bits = kbt.to_bits(mask)
+    raw = np.unpackbits(np.ascontiguousarray(bits).view(np.uint8), bitorder="little")[:n].astype(bool)
+    np.testing.assert_array_equal(raw, mask)
+    idx = np.array([0, 5, n - 1, n + 10, -3], dtype=np.int64)
+    b2 = kbt.bits_from_indices(idx, n)
+    raw2 = np.unpackbits(np.ascontiguousarray(b2).view(np.uint8), bitorder="little")[:n].astype(bool)
+    expected = np.zeros(n, dtype=bool); expected[[0, 5, n - 1]] = True
+    np.testing.assert_array_equal(raw2, expected)
+    data, de = _data(2500, 111)
+    r = (
+        kbt.Strategy.create("tr")
+        .long_entry("microprice_dev > 0.2").short_entry("microprice_dev < -0.2")
+        .long_exit("microprice_dev < 0.0").short_exit("microprice_dev > 0.0")
+        .run(data, day_end=de)
+    )
+    df = r.trades()
+    assert list(df.columns) == ["trade", "symbol", "side", "entry_idx", "exit_idx",
+                               "entry_price", "exit_price", "reason", "bars_held", "pnl"]
+    assert len(df) == r.n_trades
+    assert set(df["side"]).issubset({"long", "short"})
+    rows = r.trades(pandas=False)
+    assert len(rows) == r.n_trades
+    assert rows[0]["pnl"] == pytest.approx(float(df["pnl"].iloc[0]))

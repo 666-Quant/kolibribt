@@ -144,6 +144,10 @@ def _prep_data(open_, high, low, close, day_end, blocks):
 
 def to_bits(mask: np.ndarray) -> np.ndarray:
     """Pack a boolean mask into ``uint64`` words (bit i = mask[i], little endian)."""
+    if _rust.backend() == "rust":
+        res = _rust.pack_bits(mask)
+        if res is not None:
+            return res
     m = np.ascontiguousarray(np.asarray(mask, dtype=np.bool_).reshape(-1))
     n = m.shape[0]
     n_bytes = (n + 7) // 8
@@ -159,6 +163,10 @@ def to_bits(mask: np.ndarray) -> np.ndarray:
 
 def bits_from_indices(idx: np.ndarray, n: int) -> np.ndarray:
     """Build a bitset from a sparse index list."""
+    if _rust.backend() == "rust":
+        res = _rust.bits_from_indices(idx, n)
+        if res is not None:
+            return res
     arr = np.asarray(idx, dtype=np.int64).reshape(-1)
     mask = np.zeros(int(n), dtype=np.bool_)
     valid = arr[(arr >= 0) & (arr < int(n))]

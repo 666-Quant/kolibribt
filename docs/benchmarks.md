@@ -73,3 +73,19 @@ in-place rule arithmetic (Cow column views), Rust Chicago trading-day grouping
 (DST/roll-hour parity with pandas), and smaller dense-sweep allocations/copies.
 An OFI AVX2 variant was benchmarked but reverted after it measured slower than
 the scalar parallel kernel.
+
+Third pass (measured against commit `b0e368f`, same machine):
+
+| workload | before | after | speedup |
+| --- | ---: | ---: | ---: |
+| multi-symbol sweep (3 symbols × 12 combos × 150k bars) | 76.4 ms | 58.8 ms | ~1.30× |
+| options model-priced backtest (200k bars × 4 legs) | 62.4 ms | 36.1 ms | **~1.73× faster** |
+| `Result.trades()` on 150k-trade log (pandas DataFrame) | 855 ms | 315 ms | **~2.71× faster** |
+| `bits_from_indices` 2M sparse bitset | 3.58 ms | 1.39 ms | **~2.58× faster** |
+
+This pass moves multi-symbol `sweep`/`random_sweep` combo loops into Rust
+(`kbt_multi_sweep_run`, parallel combo pool, cached contexts/blocks/static rule
+bitsets, zero-copy results), removes dead/duplicate premium copies in
+`simulate_options`, vectorises `Result.trades()` into a columnar pandas frame,
+and moves boolean-mask bitset packing/indexing into Rust (AVX2 pack, scalar
+fallback).
