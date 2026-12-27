@@ -16,6 +16,7 @@ pub mod indicators;
 pub mod io_bin;
 pub mod io_csv;
 pub mod io_parquet;
+pub mod io_sierra;
 pub mod metrics;
 pub mod options;
 pub mod report;

@@ -19,6 +19,8 @@ from . import _rust
 __all__ = [
     "load_csv",
     "load_parquet",
+    "load_scid",
+    "load_depth",
     "to_frame",
     "trading_day_arrays",
     "day_end_from_day_ids",
@@ -135,6 +137,103 @@ def load_parquet(path: str | Path, *, columns: Iterable[str] | None = None) -> d
     """Load bars from a Parquet file (optionally only the given columns)."""
     raw = _read_table(path, format="parquet", columns=columns)
     return to_frame(raw)
+
+
+def _parse_timeframe_ns(timeframe: Any) -> int:
+    if isinstance(timeframe, (int, np.integer)):
+        tf = int(timeframe)
+        if tf <= 0:
+            raise ValueError("timeframe must be positive")
+        return tf
+    text = str(timeframe).strip().lower()
+    if not text:
+        raise ValueError("timeframe must be non-empty")
+    mult = {"s": 1_000_000_000, "m": 60_000_000_000, "h": 3_600_000_000_000}
+    unit = text[-1]
+    if unit not in mult:
+        raise ValueError(f"unsupported timeframe {timeframe!r} (use e.g. '1s', '5s', '1m')")
+    body = text[:-1]
+    try:
+        value = int(body)
+    except ValueError as exc:
+        raise ValueError(f"invalid timeframe {timeframe!r}") from exc
+    if value <= 0:
+        raise ValueError("timeframe must be positive")
+    return value * mult[unit]
+
+
+def load_scid(
+    path: str | Path,
+    *,
+    timeframe: str | int = "1s",
+    start: int = 0,
+    limit: int | None = None,
+    columns: Iterable[str] | None = None,
+) -> dict[str, np.ndarray]:
+    """Load a Sierra Chart `.scid` file natively via the Rust core into bars.
+
+    Aggregation matches the existing golden harness: per-timeframe bucket
+    OHLC (open is the first record's open with fallback to close, raw
+    high/low extended by high=max and low=min updates, close is the last
+    record), summed volume/buy_vol/sell_vol/num_trades/delta and
+    ``flow = delta / max(volume, 1)`` when volume > 0. ``start``/``limit``
+    slice raw records (not bars). ``ts_event`` is the first record timestamp
+    in each bucket.
+    """
+    tf_ns = _parse_timeframe_ns(timeframe)
+    raw = _rust.scid_to_arrays(str(Path(path)), tf_ns, int(start), limit, columns=columns)
+    return to_frame(raw)
+
+
+def load_depth(
+    path: str | Path,
+    *,
+    levels: int = 10,
+    timeframe: str | int | None = None,
+    price_multiplier: float = 1.0,
+    start: int = 0,
+    limit: int | None = None,
+) -> dict[str, np.ndarray]:
+    """Load a Sierra Chart `.depth` file natively into L2 snapshot arrays.
+
+    Returns ``{"bid_px", "bid_sz", "ask_px", "ask_sz", "timestamps"}`` with
+    shapes ``(n_snapshots, levels)`` (and ``(n_snapshots,)``) usable directly
+    with ``kolibribt.simulate_l2`` / ``l2_features``. Replays real
+    clear/add/modify/delete commands; malformed/truncated files or invalid
+    prices/timestamps fail closed. ``timeframe=None`` emits one snapshot per
+    timestamp group; a timeframe emits the last valid book snapshot per bucket
+    with bucket-start ``timestamps``. Missing lower levels are 0.0.
+    """
+    levels_i = int(levels)
+    if levels_i <= 0:
+        raise ValueError("levels must be positive")
+    tf_ns = 0 if timeframe is None else _parse_timeframe_ns(timeframe)
+    raw = _rust.depth_to_arrays(
+        str(Path(path)), float(price_multiplier), levels_i, tf_ns,
+        int(start), limit,
+    )
+    if "ts_event" not in raw:
+        raise ValueError("Rust depth loader returned no timestamps")
+
+    def stack(prefix: str, suffix: str) -> np.ndarray:
+        cols = []
+        for l in range(levels_i):
+            name = f"{prefix}_{l}" if suffix is None else f"{prefix}_{l}_{suffix}"
+            if name not in raw:
+                raise ValueError(f"Rust depth loader missing column {name!r}")
+            cols.append(np.asarray(raw[name], dtype=np.float64))
+        n = len(cols[0]) if cols else 0
+        if n == 0:
+            return np.empty((0, levels_i), dtype=np.float64)
+        return np.ascontiguousarray(np.column_stack(cols))
+
+    return {
+        "bid_px": stack("bid_px", None),
+        "bid_sz": stack("bid_sz", None),
+        "ask_px": stack("ask_px", None),
+        "ask_sz": stack("ask_sz", None),
+        "timestamps": np.ascontiguousarray(raw["ts_event"], dtype=np.int64),
+    }
 
 
 def trading_day_arrays(

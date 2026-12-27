@@ -1,3 +1,20 @@
+## 0.15.0
+- **Native Sierra `.scid` and `.depth` readers** in the Rust core:
+  - `kbt.io.load_scid(path, timeframe="1s", start=0, limit=None, columns=None)`
+    aggregates real `.scid` records into OHLC/orderflow bars (`ts_event`, OHLC,
+    volume, buy_vol, sell_vol, num_trades, delta, flow) and matches the existing
+    real-data golden harness bit-for-bit (verified on real GCH27-COMEX.scid).
+  - `kbt.io.load_depth(path, levels=10, timeframe=None, price_multiplier=1.0,
+    start=0, limit=None)` replays real Sierra `.depth` commands (`clear/add/
+    modify/delete`) into best-first L2 snapshot arrays compatible with
+    `simulate_l2` / `l2_features`; `kbt.load_l2` dispatches `.depth` files natively.
+  - C ABI: `kbt_scid_to_table`, `kbt_depth_to_table`; fail-closed on malformed/
+    truncated files, unknown commands, invalid prices, non-monotonic timestamps.
+- Tests: new synthetic parser/L2 integration tests + real-SCID golden test now
+  also runs through the native loader.
+- Docs/limitations updated (native readers now included; raw tick/MBO replay and
+  queue position remain out of scope).
+
 # Changelog
 
 ## 0.14.0

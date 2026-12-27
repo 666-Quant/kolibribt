@@ -48,10 +48,15 @@ correctly.
 - L2 features (microprice, OBI, depth imbalance, OFI, trade flow) follow the
   documented formulas in `kolibribt/tick.py` / Rust kernels. Trade side is an
   input; no Lee-Ready or exchange aggressor inference is performed.
-- No native `.scid`/`.depth` loader is part of KolibriBT itself; files must be
-  converted to CSV/Parquet/Feather or arrays by the caller. The real-data golden
-  test harness (`benchmarks/real_data_golden.py`) shows one deterministic
-  conversion for regression testing.
+- Native Sierra readers cover `.scid` bars (`kbt.io.load_scid`) and `.depth`
+  L2 book snapshots (`kbt.io.load_depth` / `kbt.load_l2` dispatch); raw
+  tick-event tables, MBO order-by-order replay and `price_raw` conversion
+  metadata must still be supplied by the caller (use `price_multiplier` from
+  real instrument config). Malformed/truncated files, unknown commands,
+  invalid prices/timestamps and empty books fail closed; missing depth levels
+  are 0.0; `start`/`limit` slice raw records (book replay starts empty at
+  `start`). The real-data golden harness (`benchmarks/real_data_golden.py`)
+  remains as an independent Python converter for regression testing.
 
 ## Options
 
@@ -66,8 +71,9 @@ correctly.
 
 ## Data and IO
 
-- Rust readers cover CSV, Parquet and Feather with column projection and zero-
-  copy single-batch Arrow columns. Multi-batch Arrow files are concatenated
+- Rust readers cover CSV, Parquet, Feather, native Sierra `.scid` (bar
+  aggregation) and `.depth` (book snapshot replay) with column projection and
+  zero-copy single-batch Arrow columns. Multi-batch Arrow files are concatenated
   into contiguous NumPy columns (a copy is unavoidable for a single contiguous
   view).
 - Trading-day grouping auto-detects `America/Chicago` CME-style roll hours with

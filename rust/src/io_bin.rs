@@ -317,6 +317,91 @@ pub unsafe extern "C" fn kbt_io_col_ptr(h: *const IoTable, i: usize) -> *mut std
     t.cols[i].1.ptr()
 }
 
+unsafe fn wanted_from_c(
+    names: *const *const u8,
+    lens: *const usize,
+    n_names: usize,
+) -> Option<Vec<String>> {
+    if n_names == 0 || names.is_null() || lens.is_null() {
+        return None;
+    }
+    let nptrs = std::slice::from_raw_parts(names, n_names);
+    let nlens = std::slice::from_raw_parts(lens, n_names);
+    let mut wanted = Vec::with_capacity(n_names);
+    for i in 0..n_names {
+        if nptrs[i].is_null() {
+            continue;
+        }
+        let raw = std::slice::from_raw_parts(nptrs[i], nlens[i]);
+        if let Ok(s) = std::str::from_utf8(raw) {
+            wanted.push(s.to_string());
+        }
+    }
+    Some(wanted)
+}
+
+/// Native Sierra `.scid` bar loader. `limit < 0` means all remaining records.
+#[no_mangle]
+pub unsafe extern "C" fn kbt_scid_to_table(
+    path: *const c_char,
+    timeframe_ns: i64,
+    start: usize,
+    limit: i64,
+    names: *const *const u8,
+    lens: *const usize,
+    n_names: usize,
+) -> *mut IoTable {
+    let Some(p) = cpath(path) else {
+        return std::ptr::null_mut();
+    };
+    let lim = if limit < 0 {
+        None
+    } else {
+        Some(limit as usize)
+    };
+    let wanted = wanted_from_c(names, lens, n_names);
+    match crate::io_sierra::read_scid_table(p, timeframe_ns, start, lim, wanted.as_deref()) {
+        Ok(t) => Box::into_raw(Box::new(t)),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// Native Sierra `.depth` L2 snapshot loader.
+#[no_mangle]
+pub unsafe extern "C" fn kbt_depth_to_table(
+    path: *const c_char,
+    price_multiplier: f64,
+    levels: usize,
+    timeframe_ns: i64,
+    start: usize,
+    limit: i64,
+    names: *const *const u8,
+    lens: *const usize,
+    n_names: usize,
+) -> *mut IoTable {
+    let Some(p) = cpath(path) else {
+        return std::ptr::null_mut();
+    };
+    let lim = if limit < 0 {
+        None
+    } else {
+        Some(limit as usize)
+    };
+    let wanted = wanted_from_c(names, lens, n_names);
+    match crate::io_sierra::read_depth_table(
+        p,
+        price_multiplier,
+        levels,
+        timeframe_ns,
+        start,
+        lim,
+        wanted.as_deref(),
+    ) {
+        Ok(t) => Box::into_raw(Box::new(t)),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn kbt_io_table_free(h: *mut IoTable) {
     if !h.is_null() {

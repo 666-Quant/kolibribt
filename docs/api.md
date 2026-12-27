@@ -167,6 +167,8 @@ than invented boundary values. `TRADING_DAYS_PER_YEAR = 252`,
 
 - `to_frame(data) -> dict[str, np.ndarray]` — normalizes dict/DataFrame to contiguous float64 columns; aliases timestamp names to `ts_event` (int64 ns); validates required columns and equal lengths.
 - `load_csv(path, columns=None)`, `load_parquet(path, columns=None)` — Rust streaming readers with projection pushdown and zero-copy NumPy views where possible. CSV uses a parallel chunk parser for large files.
+- `load_scid(path, timeframe="1s", start=0, limit=None, columns=None)` — native Rust Sierra `.scid` bar loader; returns OHLCV/orderflow bar frame (`ts_event`, `open/high/low/close`, `volume`, `buy_vol`, `sell_vol`, `num_trades`, `delta`, `flow`). `start`/`limit` slice raw records; malformed files fail closed.
+- `load_depth(path, levels=10, timeframe=None, price_multiplier=1.0, start=0, limit=None)` — native Rust Sierra `.depth` replay into best-first L2 snapshot arrays `{bid_px, bid_sz, ask_px, ask_sz, timestamps}` compatible with `simulate_l2`/`l2_features`; `kbt.load_l2` also accepts `.depth` files directly.
 - `_read_table(path, format=None, columns=None)` — raw typed columns before `to_frame` validation.
 - `trading_day_arrays(ts_event, tz="America/Chicago", roll_hour=17)` — `(day_ids, day_end_idx, day_labels)`; native Chicago DST/roll-hour grouping, pandas fallback for other timezones/pre-2007.
 - `day_end_from_day_ids(day_ids)` — `(day_end_idx, day_labels)`.

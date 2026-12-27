@@ -2614,6 +2614,94 @@ def _io_new_available(lib: ctypes.CDLL) -> bool:
     return hasattr(lib, "kbt_io_open")
 
 
+def _configure_sierra(lib: ctypes.CDLL) -> None:
+    if getattr(lib, "_kbt_sierra_cfg", False):
+        return
+    vp, sz = ctypes.c_void_p, ctypes.c_size_t
+    if hasattr(lib, "kbt_scid_to_table"):
+        lib.kbt_scid_to_table.argtypes = [
+            ctypes.c_char_p, ctypes.c_int64, sz, ctypes.c_int64,
+            vp, vp, sz,
+        ]
+        lib.kbt_scid_to_table.restype = vp
+    if hasattr(lib, "kbt_depth_to_table"):
+        lib.kbt_depth_to_table.argtypes = [
+            ctypes.c_char_p, ctypes.c_double, sz, ctypes.c_int64,
+            sz, ctypes.c_int64, vp, vp, sz,
+        ]
+        lib.kbt_depth_to_table.restype = vp
+    lib._kbt_sierra_cfg = True
+
+
+def _sierra_wanted_maps(columns):
+    if columns is None:
+        return None, None, 0, 0, 0
+    want = list(dict.fromkeys(str(c) for c in columns))
+    if not want:
+        return None, None, 0, 0, 0
+    enc = [w.encode("utf-8") for w in want]
+    names_arr = (ctypes.c_char_p * len(enc))(*enc)
+    lens_arr = (ctypes.c_size_t * len(enc))(*[len(e) for e in enc])
+    names_ptr = ctypes.cast(names_arr, ctypes.c_void_p)
+    lens_ptr = ctypes.cast(lens_arr, ctypes.c_void_p)
+    return names_arr, lens_arr, len(enc), names_ptr, lens_ptr
+
+
+def _table_handle_to_arrays(lib: ctypes.CDLL, handle) -> dict[str, Any]:
+    owner = _IoOwner(lib, handle)
+    out: dict[str, Any] = {}
+    ncols = int(lib.kbt_io_table_ncols(handle))
+    for ci in range(ncols):
+        np_ptr = lib.kbt_io_col_name_ptr(handle, ci)
+        np_len = int(lib.kbt_io_col_name_len(handle, ci))
+        name = ctypes.string_at(np_ptr, np_len).decode("utf-8")
+        ctype = int(lib.kbt_io_col_type(handle, ci))
+        n = int(lib.kbt_io_col_len(handle, ci))
+        ptr = int(lib.kbt_io_col_ptr(handle, ci) or 0)
+        if ctype == 1:
+            out[name] = _owned_view(ptr, n, np.int64, owner) if (n and ptr) else np.empty(0, dtype=np.int64)
+        else:
+            out[name] = _owned_view(ptr, n, np.float64, owner) if (n and ptr) else np.empty(0, dtype=np.float64)
+    return out
+
+
+def scid_to_arrays(path: str, timeframe_ns: int, start: int = 0, limit: int | None = None, columns=None):
+    """Read Sierra `.scid` bars natively into NumPy arrays."""
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_scid_to_table"):
+        raise RuntimeError("Rust native .scid loader unavailable (rebuild rust core)")
+    _configure_sierra(lib)
+    maps = _sierra_wanted_maps(columns)
+    names_arr, lens_arr, n_names, names_ptr, lens_ptr = maps
+    lim = -1 if limit is None else int(limit)
+    handle = lib.kbt_scid_to_table(
+        str(path).encode("utf-8"), int(timeframe_ns), int(start), lim,
+        names_ptr or 0, lens_ptr or 0, n_names,
+    )
+    if not handle:
+        raise ValueError(f"Rust native scid read failed: {path}")
+    return _table_handle_to_arrays(lib, handle)
+
+
+def depth_to_arrays(
+    path: str, price_multiplier: float = 1.0, levels: int = 10,
+    timeframe_ns: int = 0, start: int = 0, limit: int | None = None,
+):
+    """Read Sierra `.depth` book snapshots natively into wide column arrays."""
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_depth_to_table"):
+        raise RuntimeError("Rust native .depth loader unavailable (rebuild rust core)")
+    _configure_sierra(lib)
+    lim = -1 if limit is None else int(limit)
+    handle = lib.kbt_depth_to_table(
+        str(path).encode("utf-8"), float(price_multiplier), int(levels),
+        int(timeframe_ns), int(start), lim, 0, 0, 0,
+    )
+    if not handle:
+        raise ValueError(f"Rust native depth read failed: {path}")
+    return _table_handle_to_arrays(lib, handle)
+
+
 def io_table_to_arrays(path: str, fmt: str, columns=None):
     """Read CSV/Parquet/Feather into NumPy arrays.
 

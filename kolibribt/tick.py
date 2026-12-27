@@ -564,9 +564,14 @@ def load_ticks(path: str, **kwargs: Any) -> dict[str, np.ndarray]:
 
 
 def load_l2(path: str, **kwargs: Any) -> dict[str, np.ndarray]:
-    """Read a Parquet/CSV L2 snapshot file via pandas and return depth arrays."""
+    """Read a Parquet/CSV L2 snapshot file (or native Sierra `.depth`) and return depth arrays."""
+    p = str(path).lower()
+    if p.endswith(".depth"):
+        from . import io as _io
+        allowed = {k: v for k, v in kwargs.items() if k in ("levels", "timeframe", "price_multiplier", "start", "limit")}
+        out = _io.load_depth(path, **allowed)
+        return out
     import pandas as pd  # optional dependency
 
-    p = str(path).lower()
     df = pd.read_parquet(path) if p.endswith(".parquet") else pd.read_csv(path)
     return l2_from_dataframe(df, **kwargs)

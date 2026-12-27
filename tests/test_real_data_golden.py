@@ -46,3 +46,19 @@ def test_real_scid_golden():
         assert actual[k] == exp[k], k
     for k in ("final_equity", "sum_pnls", "max_drawdown_pct"):
         assert actual[k] == pytest.approx(exp[k], rel=0, abs=1e-12), k
+    # Native Rust .scid loader must reproduce the same real-data golden result.
+    import hashlib
+    import kolibribt as kbt
+    from real_data_golden import build_strategy
+    native_frame = kbt.io.load_scid(p, start=0, limit=int(golden["records"]))
+    native_res = build_strategy().run(native_frame)
+    assert len(native_frame["close"]) == exp["n_bars"]
+    assert len(native_res.day_labels or []) == exp["n_days"]
+    assert native_res.n_trades == exp["n_trades"]
+    assert native_res.day_eq[-1] == pytest.approx(exp["final_equity"], rel=0, abs=1e-12)
+    assert native_res.max_drawdown_pct == pytest.approx(exp["max_drawdown_pct"], rel=0, abs=1e-12)
+    assert native_res.max_drawdown_duration_bars == exp["max_drawdown_duration_bars"]
+    eq_sha = hashlib.sha256(np.ascontiguousarray(native_res.day_eq, dtype="<f8").tobytes()).hexdigest()
+    pnl_sha = hashlib.sha256(np.ascontiguousarray(native_res.pnls, dtype="<f8").tobytes()).hexdigest()
+    assert eq_sha == exp["equity_sha256"]
+    assert pnl_sha == exp["pnls_sha256"]

@@ -19,7 +19,7 @@ Built to sweep **10,000 parameter sets over 4,000,000 one-second bars** with a n
 [![PyPI](https://img.shields.io/pypi/v/kolibribt?style=flat-square&color=4fb3a5)](https://pypi.org/project/kolibribt/)
 [![License](https://img.shields.io/badge/License-MIT-4fb3a5?style=flat-square)](LICENSE)
 
-**Current version:** 0.14.0 — the Rust core is the only execution backend. The legacy numba JIT backend and dependency were removed; the pure-Python reference simulator remains for parity tests.
+**Current version:** 0.15.0 — the Rust core is the only execution backend. The legacy numba JIT backend and dependency were removed; the pure-Python reference simulator remains for parity tests.
 
 </div>
 
@@ -76,7 +76,7 @@ The native Rust core runs the same semantics across bar, tick/L2 and options eng
 | **Options** | <ul><li>Black-Scholes price, greeks and bracketed Newton implied volatility</li><li>Multi-leg structures and cash-settled options backtester</li></ul> |
 | **Strategy API** | <ul><li>Fluent Strategy builder, Result, SweepResult and WalkForwardResult</li><li>Parallel sweep, random sweep, walk-forward and multi-symbol portfolios</li></ul> |
 | **Validation** | <ul><li>Monte Carlo, Expected Max Sharpe, Deflated Sharpe and PBO/CSCV</li><li>Rust-backed metrics and technical indicator libraries</li></ul> |
-| **Data and IO** | <ul><li>Rust CSV, Parquet and Feather readers</li><li>CME-style trading-day inference from timestamps</li></ul> |
+| **Data and IO** | <ul><li>Rust CSV, Parquet, Feather, native Sierra `.scid` bar and `.depth` L2 snapshot readers</li><li>CME-style trading-day inference from timestamps</li></ul> |
 | **Reporting** | <ul><li>Dependency-free HTML tearsheet with inline SVG</li><li>Optional matplotlib plots and parquet export</li></ul> |
 | **Tooling** | <ul><li>Standalone `kolibri_rs` CLI with `bench`, `run` and `sweep`</li><li>Rust-native parallel walk-forward &amp; multi-symbol portfolio loops</li><li>GitHub Actions CI for Linux, macOS and Windows</li></ul> |
 
@@ -570,6 +570,7 @@ The suite contains 84 pytest tests covering API, parity/reference checks, rules,
 - [x] tick/quote + L2 depth orderflow features and backtesters
 - [x] Black-Scholes price/greeks/implied vol + multi-leg options backtester
 - [x] Rust CSV/Parquet/Feather IO and binary table transport
+- [x] Native Sierra `.scid` bar loader and `.depth` L2 snapshot loader (`kbt.io.load_scid` / `load_depth`)
 - [x] HTML tearsheet (SVG), optional matplotlib plotting
 - [x] 84 pytest tests + Rust unit tests; GitHub Actions CI, quality gate and release workflow
 - [x] 0.14.0 wheel/sdist build, clean-venv wheel smoke tests, mkdocs docs site

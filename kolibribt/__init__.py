@@ -21,6 +21,7 @@ from .rules import CompiledExpression, RuleError, compile_expression
 from ._adv import simulate_advanced
 from .strategy import Strategy, Result, SweepResult, WalkForwardResult, from_signals
 from . import metrics, validation, io, report, plotting
+from .io import load_depth, load_scid
 from . import tick as tick
 from . import options as options
 from .tick import (
@@ -66,7 +67,7 @@ from .options import (
     simulate_options,
 )
 
-__version__ = "0.14.0"
+__version__ = "0.15.0"
 __all__ = [
     "prepare_signals",
     "simulate",
@@ -116,6 +117,8 @@ __all__ = [
     "l2_from_dataframe",
     "load_ticks",
     "load_l2",
+    "load_scid",
+    "load_depth",
     "TickResult",
     "OptionLeg",
     "OptionResult",
