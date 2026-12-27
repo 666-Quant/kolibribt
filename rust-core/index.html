@@ -824,9 +824,14 @@ can be reproduced with the command in the repo root.</p>
 <li><code>kbt_strategy_sweep_run</code> runs generic (non-threshold-template) sweeps in a Rust
   worker pool with cached static rule bitsets; result, sweep and threshold-sweep
   buffers are exposed as zero-copy NumPy views owned by a Rust handle.</li>
+<li><code>kbt_multi_sweep_run</code> moves multi-symbol <code>sweep</code>/<code>random_sweep</code> combo loops
+  into a Rust worker pool (cached per-symbol blocks/static rule bitsets,
+  zero-copy result handle).</li>
 <li><code>kbt_prepare_blocks</code>, <code>kbt_metric_stats_bundle</code>, <code>kbt_right_mask_s</code>,
-  <code>kbt_options_model_prices</code> and <code>kbt_trading_day_chicago</code> remove remaining hot
-  Python loops while preserving parity-tested semantics.</li>
+  <code>kbt_options_model_prices</code>, <code>kbt_trading_day_chicago</code>, <code>kbt_pack_bits</code> and
+  <code>kbt_bits_from_indices</code> remove remaining hot Python loops while preserving
+  parity-tested semantics; <code>Result.trades()</code> uses a vectorised columnar pandas
+  frame path.</li>
 </ul>
 <h2 id="native-benchmark-snapshot">Native benchmark snapshot<a class="headerlink" href="#native-benchmark-snapshot" title="Permanent link">&para;</a></h2>
 <p>Local Debian, Python 3.13, release Rust:</p>
