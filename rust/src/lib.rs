@@ -14,6 +14,7 @@ pub mod io_parquet;
 pub mod io_bin;
 pub mod strategy;
 pub mod simd;
+pub mod trading;
 
 #[inline(always)]
 fn next_set_bit(bits: &[u64], n: usize, start: usize) -> usize {
@@ -1109,8 +1110,6 @@ unsafe fn sweep_create_inner(
             scope.spawn(|| {
                 let mut lo_tile = vec![0u64; SWEEP_TILE * n_words];
                 let mut so_tile = vec![0u64; SWEEP_TILE * n_words];
-                let mut pn_buf: Vec<f64> = Vec::with_capacity(1024);
-                let mut deq = vec![0.0f64; nd];
                 loop {
                     let k0 = next.fetch_add(SWEEP_TILE, Ordering::Relaxed);
                     if k0 >= m {
@@ -1131,17 +1130,17 @@ unsafe fn sweep_create_inner(
                         let entries = lo.iter().map(|x| x.count_ones() as usize).sum::<usize>()
                             + so.iter().map(|x| x.count_ones() as usize).sum::<usize>();
                         let cap = entries + 2;
-                        if pn_buf.len() < cap {
-                            pn_buf.resize(cap, 0.0);
-                        }
+                        let mut deq = vec![0.0f64; nd];
+                        let mut pn_buf = vec![0.0f64; cap];
                         let r = simulate_fast_bits(
                             open, high, low, close, lo, so, xl_bits, xs_bits, day_end,
                             hi_max, lo_min, block_size, contracts, sls[k], tps[k],
-                            fee_frac, slip_frac, init_cash, &mut deq, &mut pn_buf[..cap],
+                            fee_frac, slip_frac, init_cash, &mut deq, &mut pn_buf,
                         );
+                        pn_buf.truncate(r.n_trades);
                         let item = SweepItem {
-                            day_eq: deq[..nd].to_vec(),
-                            pnls: pn_buf[..r.n_trades].to_vec(),
+                            day_eq: deq,
+                            pnls: pn_buf,
                             n_trades: r.n_trades,
                             dd: r.max_dd_pct,
                             dur: r.max_dur,
@@ -1270,6 +1269,20 @@ pub unsafe extern "C" fn kbt_sweep_copy_pnls(h: *const SweepHandle, idx: usize, 
     let k = it.pnls.len().min(cap);
     std::ptr::copy_nonoverlapping(it.pnls.as_ptr(), out, k);
     k
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_sweep_day_eq_ptr(h: *const SweepHandle, idx: usize) -> *const f64 {
+    if h.is_null() { return std::ptr::null(); }
+    let hh = &*h;
+    hh.items[idx].day_eq.as_ptr()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_sweep_pnls_ptr(h: *const SweepHandle, idx: usize) -> *const f64 {
+    if h.is_null() { return std::ptr::null(); }
+    let hh = &*h;
+    hh.items[idx].pnls.as_ptr()
 }
 
 #[no_mangle]
@@ -2337,4 +2350,32 @@ pub unsafe extern "C" fn kbt_simulate_advanced(
     *out_nt = r.n_trades as i64;
     *out_dd = r.max_dd_pct;
     *out_dur = r.max_dur;
+}
+
+/// Per-block high max / low min summaries with NumPy-compatible NaN propagation.
+#[no_mangle]
+pub unsafe extern "C" fn kbt_prepare_blocks(
+    high: *const f64, low: *const f64, n: usize, block_size: usize,
+    out_hi: *mut f64, out_lo: *mut f64,
+) -> i32 {
+    if block_size < 1 { return 1; }
+    if n == 0 { return 0; }
+    let h = slice_f64(high, n);
+    let l = slice_f64(low, n);
+    let nb = (n + block_size - 1) / block_size;
+    for b in 0..nb {
+        let s0 = b * block_size;
+        let e = (s0 + block_size).min(n);
+        let mut hm = h[s0];
+        let mut lm = l[s0];
+        for i in (s0 + 1)..e {
+            let hv = h[i];
+            if hv.is_nan() || hm.is_nan() { hm = f64::NAN; } else if hv > hm { hm = hv; }
+            let lv = l[i];
+            if lv.is_nan() || lm.is_nan() { lm = f64::NAN; } else if lv < lm { lm = lv; }
+        }
+        *out_hi.add(b) = hm;
+        *out_lo.add(b) = lm;
+    }
+    0
 }

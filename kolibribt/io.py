@@ -149,13 +149,21 @@ def trading_day_arrays(
     last bar index of each day and ``day_labels`` ISO date strings
     (``YYYY-MM-DD``).
     """
+    ts = np.asarray(ts_event, dtype=np.int64).reshape(-1)
+    if len(ts) == 0:
+        return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64), []
+    if tz == "America/Chicago" and (ts.min() >= 0):
+        fast = _rust.trading_day_chicago(ts, int(roll_hour)) if hasattr(_rust, "trading_day_chicago") else None
+        if fast is not None:
+            day_ids, day_end, day_nums = fast
+            from datetime import date, timedelta
+            base = date(1970, 1, 1)
+            labels = [str(base + timedelta(days=int(d))) for d in day_nums]
+            return day_ids, day_end, labels
     try:
         import pandas as pd
     except ImportError as exc:  # pragma: no cover
         raise ImportError("pandas is required for timestamp-based trading days") from exc
-    ts = np.asarray(ts_event, dtype=np.int64).reshape(-1)
-    if len(ts) == 0:
-        return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64), []
     dt = pd.to_datetime(ts, unit="ns", utc=True).tz_convert(tz)
     shifted = (dt - pd.Timedelta(hours=int(roll_hour))).tz_localize(None).normalize()
     codes, uniques = pd.factorize(shifted)

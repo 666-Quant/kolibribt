@@ -1077,6 +1077,62 @@ class Strategy:
             symbol=symbol,
         )
 
+    def _native_sweep_results(
+        self,
+        ctx: dict[str, Any],
+        combos: list[dict[str, Any]],
+        param_names: Sequence[str],
+        workers: int,
+    ) -> list[Result] | None:
+        if not combos:
+            return []
+        if _rust.backend() != "rust":
+            return None
+        if not all(self._rules.get(k) is None or isinstance(self._rules.get(k), str)
+                   for k in ("long_entry", "short_entry", "long_exit", "short_exit")):
+            return None
+        lib = _rust.load_library()
+        if lib is None or not hasattr(lib, "kbt_strategy_sweep_run") or not hasattr(_rust, "strategy_sweep_run"):
+            return None
+        comps = [self._fraction_components(p) for p in combos]
+        if param_names:
+            p_vals = np.array([[float(p.get(nm, 0.0)) for nm in param_names] for p in combos], dtype=np.float64)
+        else:
+            p_vals = np.zeros((len(combos), 0), dtype=np.float64)
+        comp_arrs = [[c[j] for c in comps] for j in range(16)]
+        rule_strings = [self._rules.get(k) or "" for k in ("long_entry", "long_exit", "short_entry", "short_exit")]
+        order_type_name, _, ttl_val, pfrac_val, _ = self._order_and_partial(ctx)
+        size_val = self.sizing_value if self.sizing_value is not None else float(self.contracts)
+        size_mode = {"fixed": 0, "risk": 1, "notional": 2, "leverage": 3}.get(self.sizing_mode, 0)
+        order_mode = {"market": 0, "limit": 1, "stop": 2}.get(order_type_name, 0)
+        raw = _rust.strategy_sweep_run(
+            ctx["frame"], ctx["columns"], rule_strings, ctx["day_end"],
+            param_names, p_vals,
+            float(self.contracts), float(self.init_cash), int(self.max_bars),
+            size_mode, float(size_val), order_mode, int(ttl_val), float(pfrac_val),
+            *comp_arrs, float(ctx["med_close"]), int(workers),
+        )
+        out: list[Result] = []
+        for p, r in zip(combos, raw):
+            sl, tp, fee_frac, slip_frac, trail, be = self._fractions(ctx, p)
+            out.append(Result(
+                name=self.name,
+                params=dict(p),
+                day_eq=r["day_eq"],
+                pnls=r["pnls"],
+                n_trades=int(r["n_trades"]),
+                max_drawdown_pct=float(r["max_drawdown_pct"]),
+                max_drawdown_duration_bars=int(r["max_drawdown_duration_bars"]),
+                init_cash=float(self.init_cash),
+                day_labels=ctx.get("day_labels"),
+                n_bars=int(ctx["n"]),
+                extra={"sl_stop": sl, "tp_stop": tp, "fee_frac": fee_frac, "slip_frac": slip_frac,
+                       "trail_frac": trail, "be_trigger_frac": be},
+                trade_arrays=None,
+                symbol=None,
+            ))
+        return out
+
     # ---- multi-symbol helpers ----
     @staticmethod
     def _is_multi(data: Any) -> bool:
@@ -1099,6 +1155,7 @@ class Strategy:
         tz: str = "America/Chicago",
         roll_hour: int = 17,
         weights: dict[str, float] | None = None,
+        _contexts: list[dict[str, Any]] | None = None,
     ) -> Result:
         symbols = list(data.keys())
         if (
@@ -1109,7 +1166,7 @@ class Strategy:
             and _rust.load_library() is not None
             and hasattr(_rust.load_library(), "kbt_multi_run")
         ):
-            ctxs = [
+            ctxs = _contexts if _contexts is not None else [
                 self._context(data[sym], day_end=day_end, day_ids=day_ids, day_labels=day_labels,
                               tz=tz, roll_hour=roll_hour)
                 for sym in symbols
@@ -1176,8 +1233,9 @@ class Strategy:
                 symbol=None,
             )
         parts: list[tuple[str, Result]] = []
-        for sym in symbols:
-            ctx = self._context(data[sym], day_end=day_end, day_ids=day_ids, day_labels=day_labels, tz=tz, roll_hour=roll_hour)
+        for si, sym in enumerate(symbols):
+            ctx = _contexts[si] if _contexts is not None else self._context(
+                data[sym], day_end=day_end, day_ids=day_ids, day_labels=day_labels, tz=tz, roll_hour=roll_hour)
             parts.append((sym, self._run_one(ctx, params, param_names, record_trades=record_trades, symbol=sym)))
         n_days = len(parts[0][1].day_eq)
         for _, r in parts:
@@ -1272,11 +1330,17 @@ class Strategy:
         names = list(grid.keys())
         param_names = self._param_names(names)
         multi = self._is_multi(data)
+        multi_ctxs = None
         if multi:
             first = next(iter(data.values()))
             cols = tuple(k for k in _io.to_frame(first).keys() if k != "ts_event")
             for key in self._rules:
                 self._compile_rule(key, cols, param_names)
+            multi_ctxs = [
+                self._context(data[sym], day_end=day_end, day_ids=day_ids, day_labels=day_labels,
+                              tz=tz, roll_hour=roll_hour)
+                for sym in list(data.keys())
+            ]
             ctx = None
         else:
             ctx = self._context(data, day_end=day_end, day_ids=day_ids, day_labels=day_labels, tz=tz, roll_hour=roll_hour)
@@ -1329,13 +1393,17 @@ class Strategy:
         if workers is None:
             workers = min(4, os.cpu_count() or 1)
         workers = max(1, min(int(workers), len(combos))) if combos else 1
+        if not multi:
+            native_res = self._native_sweep_results(ctx, combos, param_names, workers)
+            if native_res is not None:
+                return SweepResult(native_res, names, grid)
 
         def _job(p: dict[str, Any]) -> Result:
             if multi:
                 return self._run_multi(
                     data, p, param_names, day_end=day_end, day_ids=day_ids,
                     day_labels=day_labels, record_trades=False, tz=tz,
-                    roll_hour=roll_hour, weights=weights,
+                    roll_hour=roll_hour, weights=weights, _contexts=multi_ctxs,
                 )
             return self._run_one(ctx, p, param_names, record_trades=False)
 
@@ -1386,11 +1454,17 @@ class Strategy:
         grid = {k: sorted(set(v)) if all(isinstance(x, (int, float)) for x in v) else list(dict.fromkeys(v)) for k, v in sampled.items()}
         param_names = self._param_names(names)
         multi = self._is_multi(data)
+        multi_ctxs = None
         if multi:
             first = next(iter(data.values()))
             cols = tuple(k for k in _io.to_frame(first).keys() if k != "ts_event")
             for key in self._rules:
                 self._compile_rule(key, cols, param_names)
+            multi_ctxs = [
+                self._context(data[sym], day_end=day_end, day_ids=day_ids, day_labels=day_labels,
+                              tz=tz, roll_hour=roll_hour)
+                for sym in list(data.keys())
+            ]
             ctx = None
         else:
             ctx = self._context(data, day_end=day_end, day_ids=day_ids, day_labels=day_labels, tz=tz, roll_hour=roll_hour)
@@ -1399,13 +1473,17 @@ class Strategy:
         if workers is None:
             workers = min(4, os.cpu_count() or 1)
         workers = max(1, min(int(workers), len(combos))) if combos else 1
+        if not multi:
+            native_res = self._native_sweep_results(ctx, combos, param_names, workers)
+            if native_res is not None:
+                return SweepResult(native_res, names, grid)
 
         def _job(p: dict[str, Any]) -> Result:
             if multi:
                 return self._run_multi(
                     data, p, param_names, day_end=day_end, day_ids=day_ids,
                     day_labels=day_labels, record_trades=False, tz=tz,
-                    roll_hour=roll_hour,
+                    roll_hour=roll_hour, _contexts=multi_ctxs,
                 )
             return self._run_one(ctx, p, param_names, record_trades=False)
 

@@ -1,5 +1,5 @@
 //! Streaming pure-Rust Parquet / Arrow-IPC reader -> typed column table.
-use crate::io_bin::{table_to_bin, IoTable};
+use crate::io_bin::{table_to_bin, ColData, IoTable};
 use arrow_array::{Array, BooleanArray, Float32Array, Float64Array, Int32Array, Int64Array,
     TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
     TimestampSecondArray, UInt32Array, UInt64Array};
@@ -126,13 +126,64 @@ fn feed_batches(fields: Vec<Field>, batches: impl Iterator<Item = Result<arrow_a
     tbl
 }
 
+
+fn single_batch_table(fields: &[Field], batch: &arrow_array::RecordBatch) -> Option<IoTable> {
+    let mut tbl = IoTable::new();
+    for (c, field) in fields.iter().enumerate() {
+        if c >= batch.num_columns() { return None; }
+        let arr = batch.column(c).clone();
+        let is_int = is_ts_name(field.name());
+        if is_int {
+            if let Some(a) = arr.as_any().downcast_ref::<Int64Array>() {
+                if a.null_count() == 0 {
+                    tbl.cols.push((field.name().clone(), ColData::ArrowI64(arr.clone())));
+                    continue;
+                }
+            }
+            let mut acc = Acc { name: field.name().clone(), is_int: true, f: Vec::new(), i: Vec::with_capacity(arr.len()), ok: true };
+            if append_i64(arr.as_ref(), &mut acc) {
+                tbl.push_i64(field.name(), acc.i);
+                continue;
+            }
+            return None;
+        } else {
+            if let Some(a) = arr.as_any().downcast_ref::<Float64Array>() {
+                if a.null_count() == 0 {
+                    tbl.cols.push((field.name().clone(), ColData::ArrowF64(arr.clone())));
+                    continue;
+                }
+            }
+            let mut acc = Acc { name: field.name().clone(), is_int: false, f: Vec::with_capacity(arr.len()), i: Vec::new(), ok: true };
+            if append_f64(arr.as_ref(), &mut acc) {
+                tbl.push_f64(field.name(), acc.f);
+                continue;
+            }
+            return None;
+        }
+    }
+    Some(tbl)
+}
+
 pub fn read_parquet_table(path: &str) -> Result<IoTable, String> {
     let file = File::open(path).map_err(|e| format!("open: {e}"))?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file).map_err(|e| format!("parquet: {e}"))?;
     let fields: Vec<Field> = builder.schema().fields().iter().map(|f| f.as_ref().clone()).collect();
     let nrows = builder.metadata().file_metadata().num_rows().max(0) as usize;
-    let reader = builder.build().map_err(|e| format!("reader: {e}"))?;
-    let iter = reader.map(|b| b.map_err(|e| format!("batch: {e}")));
+    let reader = if nrows > 0 {
+        builder.with_batch_size(nrows).build().map_err(|e| format!("reader: {e}"))?
+    } else {
+        builder.build().map_err(|e| format!("reader: {e}"))?
+    };
+    let mut batches: Vec<arrow_array::RecordBatch> = Vec::new();
+    for b in reader {
+        batches.push(b.map_err(|e| format!("batch: {e}"))?);
+    }
+    if batches.len() == 1 {
+        if let Some(t) = single_batch_table(&fields, &batches[0]) {
+            return Ok(t);
+        }
+    }
+    let iter = batches.into_iter().map(Ok::<arrow_array::RecordBatch, String>);
     Ok(feed_batches(fields, iter, nrows))
 }
 
@@ -140,7 +191,16 @@ pub fn read_feather_table(path: &str) -> Result<IoTable, String> {
     let file = File::open(path).map_err(|e| format!("open: {e}"))?;
     let reader = FileReader::try_new(file, None).map_err(|e| format!("ipc: {e}"))?;
     let fields: Vec<Field> = reader.schema().fields().iter().map(|f| f.as_ref().clone()).collect();
-    let iter = reader.map(|b| b.map_err(|e| format!("batch: {e}")));
+    let mut batches: Vec<arrow_array::RecordBatch> = Vec::new();
+    for b in reader {
+        batches.push(b.map_err(|e| format!("batch: {e}"))?);
+    }
+    if batches.len() == 1 {
+        if let Some(t) = single_batch_table(&fields, &batches[0]) {
+            return Ok(t);
+        }
+    }
+    let iter = batches.into_iter().map(Ok::<arrow_array::RecordBatch, String>);
     Ok(feed_batches(fields, iter, 1024))
 }
 

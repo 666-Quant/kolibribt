@@ -209,3 +209,208 @@ def test_walk_forward_native_matches_python_loop(monkeypatch):
         assert a["test_sharpe"] == pytest.approx(b["test_sharpe"], abs=1e-12)
         assert a["test_trades"] == b["test_trades"]
     np.testing.assert_allclose(native.combined_equity, fallback.combined_equity, rtol=0, atol=1e-12)
+
+
+def test_right_mask_fast_decoder_and_invalid():
+    vals = np.array(["call", "put", "CALL", " Put ", "c", "P"], dtype="U8")
+    out = kbt.options._right_mask(vals, vals.shape)
+    np.testing.assert_array_equal(out, [True, False, True, False, True, False])
+    bvals = np.array([b"call", b"put"], dtype="S4")
+    np.testing.assert_array_equal(kbt.options._right_mask(bvals, bvals.shape), [True, False])
+    with pytest.raises(ValueError):
+        kbt.options._right_mask(np.array(["call", "bad"]), (2,))
+    # scalar mixed right via bs_price should match scalar calls
+    rng = np.random.default_rng(12)
+    n = 2500
+    s = rng.uniform(50, 200, n)
+    k = rng.uniform(50, 200, n)
+    t = rng.uniform(0.05, 2.0, n)
+    v = rng.uniform(0.1, 0.6, n)
+    right = np.where(rng.random(n) < 0.5, "call", "put")
+    mixed = kbt.bs_price(s, k, t, 0.03, v, right, 0.01)
+    calls = kbt.bs_price(s, k, t, 0.03, v, "call", 0.01)
+    puts = kbt.bs_price(s, k, t, 0.03, v, "put", 0.01)
+    expected = np.where(right == "call", calls, puts)
+    np.testing.assert_allclose(mixed, expected, rtol=0, atol=1e-12)
+
+
+def test_prepare_blocks_rust_matches_numpy_with_nans():
+    if not _rust.available():
+        pytest.skip("native core missing")
+    rng = np.random.default_rng(21)
+    n = 1003
+    h = rng.normal(100, 1, n)
+    l = rng.normal(99, 1, n)
+    h[130] = np.nan
+    l[900] = np.nan
+    for bs in (1, 7, 128):
+        hi, lo, b = kbt.prepare_blocks(h, l, bs)
+        assert b == bs
+        nb = (n + bs - 1) // bs
+        assert len(hi) == nb
+        for idx in range(nb):
+            s = idx * bs
+            e = min(n, s + bs)
+            exp_hi = np.max(h[s:e])
+            exp_lo = np.min(l[s:e])
+            if np.isnan(exp_hi):
+                assert np.isnan(hi[idx])
+            else:
+                assert hi[idx] == exp_hi
+            if np.isnan(exp_lo):
+                assert np.isnan(lo[idx])
+            else:
+                assert lo[idx] == exp_lo
+
+
+def test_options_model_prices_rust_matches_python():
+    if not _rust.available():
+        pytest.skip("native core missing")
+    n = 500
+    s = np.linspace(80, 125, n)
+    legs = kbt.bull_call_spread(100, 110, expiry_idx=n - 10, vol=0.24)
+    exp = [n - 10, n - 10]
+    model = _rust.options_model_prices(s, [l.strike for l in legs], [l.right == "call" for l in legs],
+                                       [l.vol for l in legs], exp, 0.03, 0.01, 252.0, None)
+    tt = np.maximum((float(n - 10) - np.arange(n, dtype=np.float64)) / 252.0, 0.0)
+    for k, leg in enumerate(legs):
+        arr = np.asarray(kbt.bs_price(s, leg.strike, tt, 0.03, 0.24, leg.right, 0.01), dtype=np.float64)
+        iv = max(float(s[n - 10]) - leg.strike, 0.0) if leg.right == "call" else max(leg.strike - float(s[n - 10]), 0.0)
+        arr[n - 10:] = iv
+        np.testing.assert_allclose(model[k], arr, rtol=0, atol=1e-13)
+    # time_to_expiry override
+    t_arr = np.full(n, 0.5)
+    model2 = _rust.options_model_prices(s, [legs[0].strike], [True], [0.24], [n - 1], 0.03, 0.0, 252.0, t_arr)
+    np.testing.assert_allclose(model2[0, :-1], kbt.bs_price(s[:-1], legs[0].strike, 0.5, 0.03, 0.24, "call"), rtol=0, atol=1e-13)
+
+
+def test_metrics_bundle_matches_python_fallback(monkeypatch):
+    if not (_rust.available() and hasattr(_rust, "metric_stats_bundle")):
+        pytest.skip("native metrics bundle unavailable")
+    rng = np.random.default_rng(33)
+    eq = np.maximum(1.0 + np.cumsum(rng.normal(0.0005, 0.01, 400)), 0.2)
+    pnls = rng.normal(4.0, 20.0, 120)
+    fast = kbt.metrics.stats(eq, pnls)
+    monkeypatch.delattr(_rust, "metric_stats_bundle")
+    slow = kbt.metrics.stats(eq, pnls)
+    assert set(fast) == set(slow)
+    for k in fast:
+        a, b = fast[k], slow[k]
+        if a is None or b is None:
+            assert a == b, k
+        elif isinstance(a, (int, np.integer)):
+            assert int(a) == int(b), k
+        else:
+            assert a == pytest.approx(b, abs=1e-12), k
+
+
+def test_ofi_simd_handles_nan_and_inf():
+    if not _rust.available():
+        pytest.skip("native core missing")
+    rng = np.random.default_rng(8)
+    n = 4099
+    bid = 100 + rng.normal(0, 0.1, n)
+    ask = bid + 0.25
+    bsz = rng.uniform(1, 10, n)
+    asz = rng.uniform(1, 10, n)
+    bid[10] = np.nan; ask[20] = np.inf; bsz[30] = np.nan; asz[40] = np.inf
+    got = kbt.order_flow_imbalance(bid, ask, bsz, asz)
+    exp = np.zeros(n)
+    for i in range(1, n):
+        pb, pa, b, a = bid[i - 1], ask[i - 1], bid[i], ask[i]
+        db = 0.0
+        if b >= pb: db += bsz[i]
+        if b <= pb: db -= bsz[i - 1]
+        da = 0.0
+        if a <= pa: da += asz[i]
+        if a >= pa: da -= asz[i - 1]
+        exp[i] = db - da
+    np.testing.assert_allclose(got, exp, rtol=0, atol=1e-12, equal_nan=True)
+
+
+def test_trading_day_rust_matches_pandas_across_dst(monkeypatch):
+    if not (_rust.available() and hasattr(_rust, "trading_day_chicago")):
+        pytest.skip("native trading-day kernel unavailable")
+    pd = pytest.importorskip("pandas")
+    import kolibribt.io as kio
+    rng = np.random.default_rng(4)
+    for year in (2010, 2024, 2026):
+        start = pd.Timestamp(f"{year}-03-01", tz="UTC").value
+        end = pd.Timestamp(f"{year + 2}-12-31", tz="UTC").value
+        ts = np.sort(rng.integers(start, end, 5000))
+        extra = []
+        for y in range(year, year + 2):
+            for month, day in ((3, 8), (3, 14), (11, 1), (11, 7)):
+                t0 = pd.Timestamp(f"{y}-{month:02d}-{day:02d} 00:00", tz="UTC").value
+                extra.append(np.arange(t0, t0 + 12 * 3600 * 10**9, 600 * 10**9))
+        ts = np.sort(np.concatenate([ts] + extra))
+        for roll in (15, 17, 18):
+            ids, de, labels = kio.trading_day_arrays(ts, tz="America/Chicago", roll_hour=roll)
+            orig = _rust.trading_day_chicago
+            delattr(_rust, "trading_day_chicago")
+            try:
+                pids, pde, plabels = kio.trading_day_arrays(ts, tz="America/Chicago", roll_hour=roll)
+            finally:
+                setattr(_rust, "trading_day_chicago", orig)
+            np.testing.assert_array_equal(ids, pids)
+            np.testing.assert_array_equal(de, pde)
+            assert labels == plabels
+
+
+def test_native_sweep_and_random_match_python(monkeypatch):
+    if not (_rust.available() and hasattr(_rust, "strategy_sweep_run")):
+        pytest.skip("native strategy sweep unavailable")
+    data, de = _data(5000, 77)
+    st = (
+        kbt.Strategy.create("sw")
+        .long_entry("microprice_dev > thr").short_entry("microprice_dev < -thr")
+        .long_exit("microprice_dev < 0.0").short_exit("microprice_dev > 0.0")
+        .params(thr=[0.3, 0.8], hold=[5, 10])
+        .stop_loss(fraction=0.002).take_profit(fraction=0.004)
+        .trailing_stop(fraction=0.001).exit_after_bars(35)
+    )
+    native = st.sweep(data, day_end=de, workers=2)
+    monkeypatch.delattr(_rust, "strategy_sweep_run")
+    fallback = st.sweep(data, day_end=de, workers=2)
+    assert len(native) == len(fallback) == 4
+    for a, b in zip(native, fallback):
+        assert a.params == b.params and a.n_trades == b.n_trades
+        np.testing.assert_allclose(a.day_eq, b.day_eq, rtol=0, atol=1e-15)
+        np.testing.assert_allclose(np.sort(a.pnls), np.sort(b.pnls), rtol=0, atol=1e-12)
+    r_native = st.random_sweep(data, {"thr": (0.2, 1.4)}, n_samples=6, seed=11, day_end=de, workers=2)
+    monkeypatch.delattr(_rust, "strategy_sweep_run") if hasattr(_rust, "strategy_sweep_run") else None
+    # restore is handled by monkeypatch; delete again only if restored? fallback branch already active
+    r_fallback = st.random_sweep(data, {"thr": (0.2, 1.4)}, n_samples=6, seed=11, day_end=de, workers=2)
+    for a, b in zip(r_native, r_fallback):
+        assert a.params == b.params and a.n_trades == b.n_trades
+        np.testing.assert_allclose(a.day_eq, b.day_eq, rtol=0, atol=1e-15)
+
+
+def test_zero_copy_result_arrays_owner():
+    if not _rust.available():
+        pytest.skip("native core missing")
+    data, de = _data(3000, 88)
+    st = (
+        kbt.Strategy.create("zc")
+        .long_entry("microprice_dev > 0.5").short_entry("microprice_dev < -0.5")
+        .long_exit("microprice_dev < 0.0").short_exit("microprice_dev > 0.0")
+    )
+    r = st.run(data, day_end=de)
+    assert not r.pnls.flags.owndata
+
+    def _has_owner(a):
+        b = a
+        while b is not None:
+            if hasattr(b, "_owner"):
+                return True
+            b = getattr(b, "base", None)
+        return False
+
+    assert _has_owner(r.pnls)
+    keep = r.pnls[:]
+    expected = keep.copy()
+    del r
+    gc.collect()
+    np.testing.assert_array_equal(keep, expected)
+    sw = st.sweep(data, day_end=de, workers=2)
+    assert len(sw) == 1

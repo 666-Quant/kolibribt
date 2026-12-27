@@ -94,6 +94,8 @@ pub fn run_strategy_core(
     tp2_frac: f64,
     record_trades: bool,
     precomputed: Option<(&[f64], &[f64], usize)>,
+    precomputed_rules: Option<&[Option<&[u64]>; 4]>,
+    prepared_rules: Option<&[Option<rules::PreparedRule>; 4]>,
 ) -> Result<StrategyOutput, String> {
     if col_arrays.len() < 4 {
         return Err("open/high/low/close columns required".into());
@@ -102,15 +104,27 @@ pub fn run_strategy_core(
         return Err("column length mismatch".into());
     }
     let n_words = (n + 63) / 64;
-    let mut rule_bits: Vec<Vec<u64>> = Vec::with_capacity(4);
-    for expr in exprs {
+    let mut owned_rules: [Option<Vec<u64>>; 4] = [None, None, None, None];
+    for idx in 0..4 {
+        if let Some(pre) = precomputed_rules {
+            if pre[idx].is_some() { continue; }
+        }
+        let expr = &exprs[idx];
         if expr.is_empty() {
-            rule_bits.push(vec![0u64; n_words]);
+            owned_rules[idx] = Some(vec![0u64; n_words]);
+        } else if let Some(pr) = prepared_rules.and_then(|p| p[idx].as_ref()) {
+            owned_rules[idx] = Some(rules::eval_prepared_bits(pr, col_arrays, pvals, n)?);
         } else {
-            rule_bits.push(rules::eval_rule_bits(expr, col_names, col_arrays, pnames, pvals, n)?);
+            owned_rules[idx] = Some(rules::eval_rule_bits(expr, col_names, col_arrays, pnames, pvals, n)?);
         }
     }
-    let le = &rule_bits[0]; let lx = &rule_bits[1]; let se = &rule_bits[2]; let sx = &rule_bits[3];
+    let get_rule = |idx: usize| -> &[u64] {
+        if let Some(pre) = precomputed_rules {
+            if let Some(b) = pre[idx] { return b; }
+        }
+        owned_rules[idx].as_deref().unwrap_or(&[])
+    };
+    let le = get_rule(0); let lx = get_rule(1); let se = get_rule(2); let sx = get_rule(3);
     let mut lb = vec![0u64; n_words];
     let mut sb = vec![0u64; n_words];
     for w in 0..n_words {
@@ -122,9 +136,12 @@ pub fn run_strategy_core(
     let cap = (entries * (if partial_frac > 0.0 { 2 } else { 1 }) + 2).max(2);
     let mut day_eq = vec![0.0f64; de.len()];
     let mut pnls = vec![0.0f64; cap];
-    let mut te = vec![0i64; cap]; let mut tx = vec![0i64; cap];
-    let mut ep = vec![0.0f64; cap]; let mut xp = vec![0.0f64; cap];
-    let mut side = vec![0i32; cap]; let mut reason = vec![0i32; cap];
+    let mut te: Vec<i64> = if record_trades { vec![0i64; cap] } else { Vec::new() };
+    let mut tx: Vec<i64> = if record_trades { vec![0i64; cap] } else { Vec::new() };
+    let mut ep: Vec<f64> = if record_trades { vec![0.0f64; cap] } else { Vec::new() };
+    let mut xp: Vec<f64> = if record_trades { vec![0.0f64; cap] } else { Vec::new() };
+    let mut side: Vec<i32> = if record_trades { vec![0i32; cap] } else { Vec::new() };
+    let mut reason: Vec<i32> = if record_trades { vec![0i32; cap] } else { Vec::new() };
     let r = simulate_advanced_core(
         col_arrays[0], col_arrays[1], col_arrays[2], col_arrays[3],
         &lb, &sb, lx, sx, de, contracts, sl_stop, tp_stop, fee_frac, slip_frac, init_cash,
@@ -200,7 +217,7 @@ pub unsafe extern "C" fn kbt_strategy_run(
         contracts, sl_stop, tp_stop, fee_frac, slip_frac, init_cash,
         trail_frac, be_trigger_frac, max_bars, sizing_mode, size_value,
         entry_order_type, entry_offset_frac, entry_ttl, partial_frac, tp2_frac,
-        record_trades != 0, precomputed,
+        record_trades != 0, precomputed, None, None,
     ) {
         Ok(o) => {
             let cap = o.cap;
@@ -363,7 +380,7 @@ pub unsafe extern "C" fn kbt_multi_run(
                     exprs_ref, names, cols, n, pnames_ref, pvals_ref, de,
                     contracts, sl, tp, fee, slip, init_cash, trail, be, max_bars,
                     sizing_mode, size_value, entry_order_type, offv, entry_ttl, partial_frac, tp2,
-                    record_trades != 0, Some((&hi, &lo, 128)),
+                    record_trades != 0, Some((&hi, &lo, 128)), None, None,
                 )
             }));
         }
@@ -404,23 +421,26 @@ pub unsafe extern "C" fn kbt_multi_run(
     let dur = crate::metrics::drawdown_duration(&port_eq);
     let total_nt: usize = outs.iter().map(|o| o.n_trades).sum();
     let mut pnls = Vec::with_capacity(total_nt);
-    let mut te = Vec::with_capacity(total_nt);
-    let mut tx = Vec::with_capacity(total_nt);
-    let mut ep = Vec::with_capacity(total_nt);
-    let mut xp = Vec::with_capacity(total_nt);
-    let mut sd = Vec::with_capacity(total_nt);
-    let mut rs = Vec::with_capacity(total_nt);
+    let rt = record_trades != 0;
+    let mut te = Vec::with_capacity(if rt { total_nt } else { 0 });
+    let mut tx = Vec::with_capacity(if rt { total_nt } else { 0 });
+    let mut ep = Vec::with_capacity(if rt { total_nt } else { 0 });
+    let mut xp = Vec::with_capacity(if rt { total_nt } else { 0 });
+    let mut sd = Vec::with_capacity(if rt { total_nt } else { 0 });
+    let mut rs = Vec::with_capacity(if rt { total_nt } else { 0 });
     let mut sym_nt = Vec::with_capacity(n_symbols);
     for o in &outs {
         let k = o.n_trades;
         sym_nt.push(k as i64);
         pnls.extend_from_slice(&o.pnls[..k]);
-        te.extend_from_slice(&o.entry_idx[..k]);
-        tx.extend_from_slice(&o.exit_idx[..k]);
-        ep.extend_from_slice(&o.entry_price[..k]);
-        xp.extend_from_slice(&o.exit_price[..k]);
-        sd.extend_from_slice(&o.side[..k]);
-        rs.extend_from_slice(&o.reason[..k]);
+        if rt {
+            te.extend_from_slice(&o.entry_idx[..k]);
+            tx.extend_from_slice(&o.exit_idx[..k]);
+            ep.extend_from_slice(&o.entry_price[..k]);
+            xp.extend_from_slice(&o.exit_price[..k]);
+            sd.extend_from_slice(&o.side[..k]);
+            rs.extend_from_slice(&o.reason[..k]);
+        }
     }
     *out_day_eq = leak_vec(port_eq);
     *out_pnls = leak_vec(pnls);
@@ -444,22 +464,31 @@ fn round4(x: f64) -> Option<f64> {
     if x.is_finite() { Some((x * 10000.0).round_ties_even() / 10000.0) } else { None }
 }
 
-fn objective_value(code: i32, day_eq_raw: &[f64], pnls: &[f64], dd_kernel: f64, n_trades: usize, init_cash: f64) -> Option<f64> {
-    if day_eq_raw.is_empty() { return None; }
-    let norm: Vec<f64> = day_eq_raw.iter().map(|v| v / init_cash).collect();
-    let mut ret = vec![0.0f64; norm.len()];
-    crate::metrics::daily_returns(&norm, 1.0, &mut ret);
-    let v = match code {
-        0 => crate::metrics::sharpe(&ret, 252.0, 0.0),
-        1 => crate::metrics::total_return(&norm),
-        2 => crate::metrics::profit_factor(pnls),
-        3 => crate::metrics::calmar(&norm, 252.0),
-        4 => crate::metrics::sortino(&ret, 252.0),
-        5 => dd_kernel,
-        6 => n_trades as f64,
-        _ => return None,
-    };
-    round4(v)
+struct ObjectiveScratch {
+    norm: Vec<f64>,
+    ret: Vec<f64>,
+}
+
+impl ObjectiveScratch {
+    fn new() -> Self { Self { norm: Vec::new(), ret: Vec::new() } }
+    fn objective(&mut self, code: i32, day_eq_raw: &[f64], pnls: &[f64], dd_kernel: f64, n_trades: usize, init_cash: f64) -> Option<f64> {
+        if day_eq_raw.is_empty() { return None; }
+        self.norm.clear();
+        self.norm.extend(day_eq_raw.iter().map(|v| v / init_cash));
+        self.ret.resize(self.norm.len(), 0.0);
+        crate::metrics::daily_returns(&self.norm, 1.0, &mut self.ret);
+        let v = match code {
+            0 => crate::metrics::sharpe(&self.ret, 252.0, 0.0),
+            1 => crate::metrics::total_return(&self.norm),
+            2 => crate::metrics::profit_factor(pnls),
+            3 => crate::metrics::calmar(&self.norm, 252.0),
+            4 => crate::metrics::sortino(&self.ret, 252.0),
+            5 => dd_kernel,
+            6 => n_trades as f64,
+            _ => return None,
+        };
+        round4(v)
+    }
 }
 
 fn median_slice(x: &[f64]) -> f64 {
@@ -566,13 +595,18 @@ pub unsafe extern "C" fn kbt_walk_forward_run(
         let mut med_tr = median_slice(tr_cols[3]);
         if !(med_tr.is_finite() && med_tr > 0.0) { med_tr = full_med; }
         let (tr_hi, tr_lo) = block_summary(tr_cols[1], tr_cols[2], 128);
+        let (tr_static, tr_prepared) = match precompute_static_rules(&exprs, &names, &tr_cols, &pnames, tr_end - tr_start, n_params) {
+            Ok(b) => b,
+            Err(e) => { set_err(err, err_cap, &e); return 1; }
+        };
+        let tr_static_refs: [Option<&[u64]>; 4] = [tr_static[0].as_deref(), tr_static[1].as_deref(), tr_static[2].as_deref(), tr_static[3].as_deref()];
 
         // parallel combos via Rust scoped worker pool
         let results: Vec<Mutex<Result<Option<f64>, String>>> =
             (0..n_combos).map(|_| Mutex::new(Ok(None))).collect();
         let next = AtomicUsize::new(0);
         let nw = if workers == 0 { 1 } else { workers.min(n_combos).max(1) };
-        let eval_combo = |k: usize| -> Result<StrategyOutput, String> {
+        let eval_combo = |k: usize, scratch: &mut ObjectiveScratch| -> Result<Option<f64>, String> {
             let pv = if n_params > 0 { &pvals_all[k * n_params..(k + 1) * n_params] } else { &[][..] };
             let sl = slc[k] + sls[k] / med_tr;
             let tp = tpc[k] + tps[k] / med_tr;
@@ -582,20 +616,19 @@ pub unsafe extern "C" fn kbt_walk_forward_run(
             let be = bec[k] + bes[k] / med_tr;
             let offv = ofc[k] + ofs[k] / med_tr;
             let tp2 = t2c[k] + t2s[k] / med_tr;
-            run_strategy_core(
+            let o = run_strategy_core(
                 &exprs, &names, &tr_cols, tr_end - tr_start, &pnames, pv, &tr_de,
                 contracts, sl, tp, fee, slip, init_cash, trail, be, max_bars,
                 sizing_mode, size_value, entry_order_type, offv, entry_ttl, partial_frac, tp2,
-                false, Some((&tr_hi, &tr_lo, 128)),
-            )
+                false, Some((&tr_hi, &tr_lo, 128)), Some(&tr_static_refs), Some(&tr_prepared),
+            )?;
+            Ok(scratch.objective(objective, &o.day_eq, &o.pnls, o.dd, o.n_trades, init_cash))
         };
         if nw <= 1 {
+            let mut scratch = ObjectiveScratch::new();
             for k in 0..n_combos {
                 let mut slot = results[k].lock().unwrap();
-                *slot = match eval_combo(k) {
-                    Ok(o) => Ok(objective_value(objective, &o.day_eq, &o.pnls, o.dd, o.n_trades, init_cash)),
-                    Err(e) => Err(e),
-                };
+                *slot = eval_combo(k, &mut scratch);
             }
         } else {
             std::thread::scope(|scope| {
@@ -604,13 +637,11 @@ pub unsafe extern "C" fn kbt_walk_forward_run(
                     let next_ref = &next;
                     let eval_ref = &eval_combo;
                     scope.spawn(move || {
+                        let mut scratch = ObjectiveScratch::new();
                         loop {
                             let k = next_ref.fetch_add(1, Ordering::Relaxed);
                             if k >= n_combos { break; }
-                            let outcome = match eval_ref(k) {
-                                Ok(o) => Ok(objective_value(objective, &o.day_eq, &o.pnls, o.dd, o.n_trades, init_cash)),
-                                Err(e) => Err(e),
-                            };
+                            let outcome = eval_ref(k, &mut scratch);
                             *results_ref[k].lock().unwrap() = outcome;
                         }
                     });
@@ -641,6 +672,11 @@ pub unsafe extern "C" fn kbt_walk_forward_run(
         let mut med_te = median_slice(te_cols[3]);
         if !(med_te.is_finite() && med_te > 0.0) { med_te = full_med; }
         let (te_hi, te_lo) = block_summary(te_cols[1], te_cols[2], 128);
+        let (te_static, te_prepared) = match precompute_static_rules(&exprs, &names, &te_cols, &pnames, te_end - te_start, n_params) {
+            Ok(b) => b,
+            Err(e) => { set_err(err, err_cap, &e); return 1; }
+        };
+        let te_static_refs: [Option<&[u64]>; 4] = [te_static[0].as_deref(), te_static[1].as_deref(), te_static[2].as_deref(), te_static[3].as_deref()];
         let k = best_idx;
         let pv = if n_params > 0 { &pvals_all[k * n_params..(k + 1) * n_params] } else { &[][..] };
         let sl = slc[k] + sls[k] / med_te;
@@ -655,7 +691,7 @@ pub unsafe extern "C" fn kbt_walk_forward_run(
             &exprs, &names, &te_cols, te_end - te_start, &pnames, pv, &te_de,
             contracts, sl, tp, fee, slip, init_cash, trail, be, max_bars,
             sizing_mode, size_value, entry_order_type, offv, entry_ttl, partial_frac, tp2,
-            false, Some((&te_hi, &te_lo, 128)),
+            false, Some((&te_hi, &te_lo, 128)), Some(&te_static_refs), Some(&te_prepared),
         ) {
             Ok(o) => o,
             Err(e) => { set_err(err, err_cap, &e); return 1; }
@@ -690,4 +726,217 @@ pub unsafe extern "C" fn kbt_walk_forward_run(
         *out_combined = leak_vec(combined);
     }
     0
+}
+
+// ---------------------------------------------------------------------------
+// Generic parallel strategy sweep (single-symbol, arbitrary rules/features)
+// ---------------------------------------------------------------------------
+pub struct StrategySweepItem {
+    pub day_eq: Vec<f64>,
+    pub pnls: Vec<f64>,
+    pub n_trades: usize,
+    pub dd: f64,
+    pub dur: i64,
+}
+
+pub struct StrategySweepHandle {
+    pub items: Vec<StrategySweepItem>,
+}
+
+fn precompute_static_rules(
+    exprs: &[String; 4],
+    names: &[String],
+    cols: &[&[f64]],
+    pnames: &[String],
+    n: usize,
+    n_params: usize,
+) -> Result<([Option<Vec<u64>>; 4], [Option<rules::PreparedRule>; 4]), String> {
+    let mut bits: [Option<Vec<u64>>; 4] = [None, None, None, None];
+    let mut prepared: [Option<rules::PreparedRule>; 4] = [None, None, None, None];
+    let zeros = vec![0.0f64; n_params];
+    for idx in 0..4 {
+        let expr = &exprs[idx];
+        if expr.is_empty() {
+            bits[idx] = Some(vec![0u64; (n + 63) / 64]);
+            continue;
+        }
+        let pr = rules::prepare_rule(expr, names, pnames)?;
+        if pr.used_params().is_empty() {
+            bits[idx] = Some(rules::eval_prepared_bits(&pr, cols, &zeros, n)?);
+        }
+        prepared[idx] = Some(pr);
+    }
+    Ok((bits, prepared))
+}
+
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn kbt_strategy_sweep_run(
+    n: usize, n_cols: usize, col_names: *const *const c_char, col_ptrs: *const *const f64,
+    day_end: *const i64, nd: usize,
+    n_combos: usize, n_params: usize,
+    param_names: *const *const c_char, param_vals: *const f64,
+    le_ptr: *const u8, le_len: usize,
+    lx_ptr: *const u8, lx_len: usize,
+    se_ptr: *const u8, se_len: usize,
+    sx_ptr: *const u8, sx_len: usize,
+    contracts: f64, init_cash: f64, max_bars: i64,
+    sizing_mode: i32, size_value: f64,
+    entry_order_type: i32, entry_ttl: i64, partial_frac: f64,
+    sl_c: *const f64, sl_s: *const f64, tp_c: *const f64, tp_s: *const f64,
+    fee_c: *const f64, fee_s: *const f64, slip_c: *const f64, slip_s: *const f64,
+    trail_c: *const f64, trail_s: *const f64, be_c: *const f64, be_s: *const f64,
+    off_c: *const f64, off_s: *const f64, tp2_c: *const f64, tp2_s: *const f64,
+    med_close: f64, workers: usize,
+    err: *mut u8, err_cap: usize,
+) -> *mut StrategySweepHandle {
+    let get_expr = |p: *const u8, len: usize| -> Result<String, String> {
+        if p.is_null() || len == 0 { return Ok(String::new()); }
+        std::str::from_utf8(slice::from_raw_parts(p, len)).map(|s| s.to_string()).map_err(|_| "invalid UTF-8 rule".to_string())
+    };
+    let exprs = match (get_expr(le_ptr, le_len), get_expr(lx_ptr, lx_len), get_expr(se_ptr, se_len), get_expr(sx_ptr, sx_len)) {
+        (Ok(a), Ok(b), Ok(c), Ok(d)) => [a, b, c, d],
+        (Err(e), _, _, _) | (_, Err(e), _, _) | (_, _, Err(e), _) | (_, _, _, Err(e)) => { set_err(err, err_cap, &e); return std::ptr::null_mut(); }
+    };
+    let mut names = Vec::with_capacity(n_cols);
+    let mut cols: Vec<&[f64]> = Vec::with_capacity(n_cols);
+    let names_c = if n_cols > 0 { slice::from_raw_parts(col_names, n_cols) } else { &[] };
+    let ptrs = if n_cols > 0 { slice::from_raw_parts(col_ptrs, n_cols) } else { &[] };
+    for i in 0..n_cols {
+        match cstr(names_c[i]) { Ok(s) => names.push(s), Err(e) => { set_err(err, err_cap, &e); return std::ptr::null_mut(); } }
+        if ptrs[i].is_null() { set_err(err, err_cap, "null column pointer"); return std::ptr::null_mut(); }
+        cols.push(slice::from_raw_parts(ptrs[i], n));
+    }
+    if cols.len() < 4 { set_err(err, err_cap, "open/high/low/close columns required"); return std::ptr::null_mut(); }
+    let mut pnames = Vec::with_capacity(n_params);
+    let pnames_c = if n_params > 0 { slice::from_raw_parts(param_names, n_params) } else { &[] };
+    for p in pnames_c {
+        match cstr(*p) { Ok(s) => pnames.push(s), Err(e) => { set_err(err, err_cap, &e); return std::ptr::null_mut(); } }
+    }
+    if n_combos == 0 { set_err(err, err_cap, "empty parameter grid"); return std::ptr::null_mut(); }
+    let pvals_all = slice_f64(param_vals, n_combos * n_params);
+    let de = slice_i64(day_end, nd);
+    let slc = slice_f64(sl_c, n_combos); let sls = slice_f64(sl_s, n_combos);
+    let tpc = slice_f64(tp_c, n_combos); let tps = slice_f64(tp_s, n_combos);
+    let fec = slice_f64(fee_c, n_combos); let fes = slice_f64(fee_s, n_combos);
+    let sic = slice_f64(slip_c, n_combos); let sis = slice_f64(slip_s, n_combos);
+    let trc = slice_f64(trail_c, n_combos); let trs = slice_f64(trail_s, n_combos);
+    let bec = slice_f64(be_c, n_combos); let bes = slice_f64(be_s, n_combos);
+    let ofc = slice_f64(off_c, n_combos); let ofs = slice_f64(off_s, n_combos);
+    let t2c = slice_f64(tp2_c, n_combos); let t2s = slice_f64(tp2_s, n_combos);
+    let (hi, lo) = block_summary(cols[1], cols[2], 128);
+    let (static_bits, prepared_rules) = match precompute_static_rules(&exprs, &names, &cols, &pnames, n, n_params) {
+        Ok(b) => b,
+        Err(e) => { set_err(err, err_cap, &e); return std::ptr::null_mut(); }
+    };
+    let static_refs: [Option<&[u64]>; 4] = [static_bits[0].as_deref(), static_bits[1].as_deref(), static_bits[2].as_deref(), static_bits[3].as_deref()];
+    let results: Vec<Mutex<Result<StrategySweepItem, String>>> =
+        (0..n_combos).map(|_| Mutex::new(Err("unset".into()))).collect();
+    let next = AtomicUsize::new(0);
+    let nw = if workers == 0 { 1 } else { workers.min(n_combos).max(1) };
+    let eval_combo = |k: usize| -> Result<StrategySweepItem, String> {
+        let pv = if n_params > 0 { &pvals_all[k * n_params..(k + 1) * n_params] } else { &[][..] };
+        let sl = slc[k] + sls[k] / med_close;
+        let tp = tpc[k] + tps[k] / med_close;
+        let fee = fec[k] + fes[k] / med_close;
+        let slip = sic[k] + sis[k] / med_close;
+        let trail = trc[k] + trs[k] / med_close;
+        let be = bec[k] + bes[k] / med_close;
+        let offv = ofc[k] + ofs[k] / med_close;
+        let tp2 = t2c[k] + t2s[k] / med_close;
+        let o = run_strategy_core(
+            &exprs, &names, &cols, n, &pnames, pv, de,
+            contracts, sl, tp, fee, slip, init_cash, trail, be, max_bars,
+            sizing_mode, size_value, entry_order_type, offv, entry_ttl, partial_frac, tp2,
+            false, Some((&hi, &lo, 128)), Some(&static_refs), Some(&prepared_rules),
+        )?;
+        let day_eq: Vec<f64> = o.day_eq.iter().map(|v| v / init_cash).collect();
+        Ok(StrategySweepItem {
+            day_eq, pnls: o.pnls[..o.n_trades].to_vec(),
+            n_trades: o.n_trades, dd: o.dd, dur: o.dur,
+        })
+    };
+    if nw <= 1 {
+        for k in 0..n_combos {
+            *results[k].lock().unwrap() = eval_combo(k);
+        }
+    } else {
+        std::thread::scope(|scope| {
+            for _ in 0..nw {
+                let results_ref = &results;
+                let next_ref = &next;
+                let eval_ref = &eval_combo;
+                scope.spawn(move || loop {
+                    let k = next_ref.fetch_add(1, Ordering::Relaxed);
+                    if k >= n_combos { break; }
+                    *results_ref[k].lock().unwrap() = eval_ref(k);
+                });
+            }
+        });
+    }
+    let mut items = Vec::with_capacity(n_combos);
+    for slot in results {
+        match slot.into_inner().unwrap() {
+            Ok(item) => items.push(item),
+            Err(e) => { set_err(err, err_cap, &e); return std::ptr::null_mut(); }
+        }
+    }
+    Box::into_raw(Box::new(StrategySweepHandle { items }))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_strategy_sweep_len(h: *const StrategySweepHandle) -> usize {
+    if h.is_null() { return 0; }
+    let hh = &*h;
+    hh.items.len()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_strategy_sweep_meta(
+    h: *const StrategySweepHandle, idx: usize,
+    out_nt: *mut i64, out_dd: *mut f64, out_dur: *mut i64,
+) {
+    if h.is_null() { return; }
+    let hh = &*h;
+    let it = &hh.items[idx];
+    *out_nt = it.n_trades as i64;
+    *out_dd = it.dd;
+    *out_dur = it.dur;
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_strategy_sweep_copy_day_eq(h: *const StrategySweepHandle, idx: usize, out: *mut f64) {
+    if h.is_null() { return; }
+    let hh = &*h;
+    let it = &hh.items[idx];
+    std::ptr::copy_nonoverlapping(it.day_eq.as_ptr(), out, it.day_eq.len());
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_strategy_sweep_copy_pnls(h: *const StrategySweepHandle, idx: usize, out: *mut f64, cap: usize) -> usize {
+    if h.is_null() { return 0; }
+    let hh = &*h;
+    let it = &hh.items[idx];
+    let k = it.pnls.len().min(cap);
+    std::ptr::copy_nonoverlapping(it.pnls.as_ptr(), out, k);
+    k
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_strategy_sweep_day_eq_ptr(h: *const StrategySweepHandle, idx: usize) -> *const f64 {
+    if h.is_null() { return std::ptr::null(); }
+    let hh = &*h;
+    hh.items[idx].day_eq.as_ptr()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_strategy_sweep_pnls_ptr(h: *const StrategySweepHandle, idx: usize) -> *const f64 {
+    if h.is_null() { return std::ptr::null(); }
+    let hh = &*h;
+    hh.items[idx].pnls.as_ptr()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_strategy_sweep_free(h: *mut StrategySweepHandle) {
+    if !h.is_null() { drop(Box::from_raw(h)); }
 }

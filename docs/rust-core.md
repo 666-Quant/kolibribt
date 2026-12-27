@@ -17,6 +17,7 @@ C ABI shared library (`kolibribt/_native/libkolibribt_core.so|dylib|dll`).
 | `rust/src/validation.rs` | expected max Sharpe, Deflated Sharpe, PBO/CSCV, block-bootstrap Monte Carlo |
 | `rust/src/strategy.rs` | single-symbol, multi-symbol portfolio and parallel walk-forward orchestration: rule strings -> bitsets -> advanced kernel (C ABI, Rust-managed result buffers) |
 | `rust/src/simd.rs` | runtime-dispatched AVX2 kernels (rules, metrics, indicators, tick, options marks) with scalar fallbacks |
+| `rust/src/trading.rs` | CME/Chicago DST-aware trading-day grouping from epoch-ns timestamps (parity-tested against pandas) |
 | `rust/src/io_csv.rs`, `io_parquet.rs`, `io_bin.rs` | streaming CSV/Parquet/Feather readers and Rust-owned column handles for zero-copy NumPy views |
 | `rust/src/rules.rs` | safe rule DSL parser/validator/evaluator (float64 arrays, functions/indicators, bitset output) |
 | `rust/src/options.rs` | Black-Scholes price/greeks (cancellation-safe OTM/parity), bracketed Newton implied volatility, multi-leg options backtester |
@@ -68,6 +69,12 @@ can be reproduced with the command in the repo root.
   daily-return portfolio in Rust. `kbt_walk_forward_run` runs the window loop in
   Rust with a scoped parallel combo pool, selecting the best combo by rounded
   objective metric and assembling the combined equity curve in Rust.
+- `kbt_strategy_sweep_run` runs generic (non-threshold-template) sweeps in a Rust
+  worker pool with cached static rule bitsets; result, sweep and threshold-sweep
+  buffers are exposed as zero-copy NumPy views owned by a Rust handle.
+- `kbt_prepare_blocks`, `kbt_metric_stats_bundle`, `kbt_right_mask_s`,
+  `kbt_options_model_prices` and `kbt_trading_day_chicago` remove remaining hot
+  Python loops while preserving parity-tested semantics.
 
 ## Native benchmark snapshot
 

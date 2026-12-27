@@ -407,6 +407,136 @@ pub fn simulate_options_core(
     OptionSimResult { n_trades: nt, max_dd_pct: max_dd, max_dd_dur: max_dd_dur }
 }
 
+
+// ---------------------------------------------------------------------------
+// Right-string mask + model premium path helpers (C ABI)
+// ---------------------------------------------------------------------------
+#[inline]
+#[inline]
+fn right_classify_bytes(raw: &[u8]) -> i32 {
+    let mut a = 0usize;
+    let mut e = raw.len();
+    while a < e && (raw[a].is_ascii_whitespace() || raw[a] == 0) { a += 1; }
+    while e > a && (raw[e - 1].is_ascii_whitespace() || raw[e - 1] == 0) { e -= 1; }
+    let mut buf = [0u8; 8];
+    let len = e - a;
+    if len > 8 { return -1; }
+    for i in 0..len {
+        let b = raw[a + i];
+        buf[i] = if b.is_ascii_uppercase() { b + 32 } else { b };
+    }
+    let cur = &buf[..len];
+    if cur == b"call" || cur == b"c" { 1 } else if cur == b"put" || cur == b"p" { 0 } else { -1 }
+}
+
+#[inline]
+fn right_classify_unicode(raw_u32: &[u32]) -> i32 {
+    let mut a = 0usize;
+    let mut e = raw_u32.len();
+    while a < e && (raw_u32[a] == 0 || raw_u32[a] <= 0x20) { a += 1; }
+    while e > a && (raw_u32[e - 1] == 0 || raw_u32[e - 1] <= 0x20) { e -= 1; }
+    let mut buf = [0u8; 8];
+    let mut i = 0usize;
+    let mut j = a;
+    while j < e {
+        if i >= 8 { return -1; }
+        let cp = raw_u32[j];
+        if cp > 127 { return -1; }
+        let b = cp as u8;
+        buf[i] = if b.is_ascii_uppercase() { b + 32 } else { b };
+        i += 1;
+        j += 1;
+    }
+    let cur = &buf[..i];
+    if cur == b"call" || cur == b"c" { 1 } else if cur == b"put" || cur == b"p" { 0 } else { -1 }
+}
+
+/// Decode fixed-width NumPy ``S`` (char_bytes=1) or ``U`` (char_bytes=4) arrays
+/// into call(1)/put(0) masks. Returns 0 on success, 1 on an invalid value.
+#[no_mangle]
+pub unsafe extern "C" fn kbt_right_mask_s(
+    ptr: *const u8,
+    n: usize,
+    width: usize,
+    char_bytes: usize,
+    out: *mut u8,
+) -> i32 {
+    if width > 0 && ptr.is_null() { return 1; }
+    let out_s = std::slice::from_raw_parts_mut(out, n);
+    if char_bytes == 1 {
+        let total = n.saturating_mul(width);
+        let bytes = if total == 0 { &[][..] } else { std::slice::from_raw_parts(ptr, total) };
+        for i in 0..n {
+            let raw = if width == 0 { &[][..] } else { &bytes[i * width..(i + 1) * width] };
+            let c = right_classify_bytes(raw);
+            if c < 0 { return 1; }
+            out_s[i] = c as u8;
+        }
+    } else {
+        let total = n.saturating_mul(width);
+        let words = if total == 0 { &[][..] } else { std::slice::from_raw_parts(ptr as *const u32, total) };
+        for i in 0..n {
+            let raw = if width == 0 { &[][..] } else { &words[i * width..(i + 1) * width] };
+            let c = right_classify_unicode(raw);
+            if c < 0 { return 1; }
+            out_s[i] = c as u8;
+        }
+    }
+    0
+}
+
+#[inline]
+fn model_intrinsic(spot: f64, strike: f64, is_call: bool) -> f64 {
+    if is_call { (spot - strike).max(0.0) } else { (strike - spot).max(0.0) }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn kbt_options_model_prices(
+    n: usize, n_legs: usize, spot: *const f64,
+    strikes: *const f64, is_call: *const u8, vols: *const f64, expiries: *const i64,
+    rate: f64, dividend: f64, periods_per_year: f64,
+    t_override: *const f64, out: *mut f64,
+) {
+    let s = s_f64(spot, n);
+    let strikes_s = s_f64(strikes, n_legs);
+    let ic_s = std::slice::from_raw_parts(is_call, n_legs);
+    let vol_s = s_f64(vols, n_legs);
+    let exp_s = s_i64(expiries, n_legs);
+    let t_ov = if t_override.is_null() { None } else { Some(s_f64(t_override, n)) };
+    let out_s = m_f64(out, n_legs * n);
+    let compute = |k: usize, dst: &mut [f64]| {
+        let strike = strikes_s[k];
+        let is_c = ic_s[k] != 0;
+        let vol = vol_s[k];
+        let e = exp_s[k].clamp(0, n.saturating_sub(1) as i64) as usize;
+        let iv = model_intrinsic(s[e], strike, is_c);
+        let mut i = 0usize;
+        while i < e {
+            let t = match t_ov {
+                Some(tv) => tv[i],
+                None => ((exp_s[k] as f64 - i as f64) / periods_per_year).max(0.0),
+            };
+            dst[i] = bs_price_one(s[i], strike, t, rate, vol, dividend, is_c);
+            i += 1;
+        }
+        for v in dst[e..].iter_mut() { *v = iv; }
+    };
+    let workers = if n >= 16384 && n_legs > 1 { n_legs.min(8) } else { 1 };
+    if workers <= 1 {
+        for k in 0..n_legs {
+            compute(k, &mut out_s[k * n..(k + 1) * n]);
+        }
+        return;
+    }
+    std::thread::scope(|scope| {
+        for (k, dst) in out_s.chunks_mut(n).enumerate().take(n_legs) {
+            let compute_ref = &compute;
+            scope.spawn(move || compute_ref(k, dst));
+        }
+    });
+}
+
 // ---------------------------------------------------------------------------
 // C ABI
 // ---------------------------------------------------------------------------

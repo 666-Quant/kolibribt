@@ -73,6 +73,9 @@ def _right_mask(right: Any, shape: tuple[int, ...]) -> np.ndarray:
         return np.full(shape, _normalize_right_scalar(right) == "call", dtype=np.bool_)
     arr = np.asarray(right)
     if arr.dtype.kind in ("U", "S"):
+        if hasattr(_rust.load_library(), "kbt_right_mask_s"):
+            is_call = _rust.right_mask_s(arr).reshape(arr.shape)
+            return np.broadcast_to(is_call, shape).copy()
         low = np.char.lower(np.char.strip(arr.astype(str)))
         is_call = (low == "call") | (low == "c")
         is_put = (low == "put") | (low == "p")
@@ -463,22 +466,35 @@ def simulate_options(
         t_arr = None
         if time_to_expiry is not None:
             t_arr = np.broadcast_to(np.asarray(time_to_expiry, dtype=np.float64), (n,)).copy()
+        vols = []
         for k, leg in enumerate(legs_n):
             vol = leg.vol if leg.vol is not None else default_vol
             if vol is None:
                 raise ValueError(f"leg {k}: vol is None and default_vol is None and no premiums given")
-            if t_arr is None:
-                t_leg = np.maximum((float(expiries[k]) - np.arange(n, dtype=np.float64)) / float(periods_per_year), 0.0)
-            else:
-                t_leg = t_arr
-            arr = np.asarray(
-                bs_price(s, leg.strike, t_leg, float(rate), float(vol), leg.right, float(dividend)),
-                dtype=np.float64,
-            ).reshape(n)
-            e = expiries[k]
-            iv = _intrinsic_scalar(float(s[e]), leg.strike, leg.right)
-            arr[e:] = iv
-            prem_list.append(arr)
+            vols.append(float(vol))
+        if hasattr(_rust.load_library(), "kbt_options_model_prices"):
+            is_call_legs = [leg.right == "call" for leg in legs_n]
+            model = _rust.options_model_prices(
+                s, [leg.strike for leg in legs_n], is_call_legs, vols,
+                expiries, float(rate), float(dividend), float(periods_per_year),
+                t_arr,
+            )
+            prem_list = [model[k] for k in range(len(legs_n))]
+        else:
+            for k, leg in enumerate(legs_n):
+                vol = vols[k]
+                if t_arr is None:
+                    t_leg = np.maximum((float(expiries[k]) - np.arange(n, dtype=np.float64)) / float(periods_per_year), 0.0)
+                else:
+                    t_leg = t_arr
+                arr = np.asarray(
+                    bs_price(s, leg.strike, t_leg, float(rate), float(vol), leg.right, float(dividend)),
+                    dtype=np.float64,
+                ).reshape(n)
+                e = expiries[k]
+                iv = _intrinsic_scalar(float(s[e]), leg.strike, leg.right)
+                arr[e:] = iv
+                prem_list.append(arr)
 
     # fee per leg side (per structure instance)
     leg_fee = [float(fee_per_contract) * abs(float(leg.quantity)) * float(contracts) for leg in legs_n]

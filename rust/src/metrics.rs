@@ -320,3 +320,30 @@ mod tests {
         assert!((ts[1] - 2.0 / 3.0).abs() < 1e-12);
     }
 }
+
+/// One-call metrics bundle used by `metrics.stats()`.
+/// Output layout: trade_stats[0..11], total_return, cagr, sharpe, sortino,
+/// calmar, max_drawdown, drawdown_duration, distribution_stats[0..6].
+#[no_mangle]
+pub unsafe extern "C" fn kbt_metric_stats_bundle(
+    eq: *const f64, n_eq: usize, pnls: *const f64, n_pnls: usize, out: *mut f64,
+) {
+    let eq_s = s_f64(eq, n_eq);
+    let p_s = if n_pnls > 0 && !pnls.is_null() { std::slice::from_raw_parts(pnls, n_pnls) } else { &[] };
+    let out_s = std::slice::from_raw_parts_mut(out, 24);
+    let mut dret = vec![0.0f64; n_eq];
+    daily_returns(eq_s, 1.0, &mut dret);
+    let mut ts = [0.0f64; 11];
+    trade_stats(p_s, &mut ts);
+    let mut ds = [0.0f64; 6];
+    distribution_stats(&dret, &mut ds);
+    out_s[0..11].copy_from_slice(&ts);
+    out_s[11] = total_return(eq_s);
+    out_s[12] = cagr(eq_s, 252.0);
+    out_s[13] = sharpe(&dret, 252.0, 0.0);
+    out_s[14] = sortino(&dret, 252.0);
+    out_s[15] = calmar(eq_s, 252.0);
+    out_s[16] = max_drawdown(eq_s);
+    out_s[17] = drawdown_duration(eq_s) as f64;
+    out_s[18..24].copy_from_slice(&ds);
+}

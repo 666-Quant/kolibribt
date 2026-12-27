@@ -59,10 +59,13 @@ impl BinTable {
 // ---------------------------------------------------------------------------
 use std::ffi::CStr;
 use std::os::raw::c_char;
+use arrow_array::{Array, ArrayRef, Float64Array, Int64Array};
 
 pub enum ColData {
     F64(Vec<f64>),
     I64(Vec<i64>),
+    ArrowF64(ArrayRef),
+    ArrowI64(ArrayRef),
 }
 
 pub struct IoTable {
@@ -77,13 +80,35 @@ impl IoTable {
 
 impl ColData {
     pub fn len(&self) -> usize {
-        match self { ColData::F64(v) => v.len(), ColData::I64(v) => v.len() }
+        match self {
+            ColData::F64(v) => v.len(),
+            ColData::I64(v) => v.len(),
+            ColData::ArrowF64(a) | ColData::ArrowI64(a) => a.len(),
+        }
     }
     pub fn as_f64(&self) -> &[f64] {
-        match self { ColData::F64(v) => v, _ => &[] }
+        match self {
+            ColData::F64(v) => v,
+            ColData::ArrowF64(a) => a.as_any().downcast_ref::<Float64Array>().map(|x| x.values().as_ref()).unwrap_or(&[]),
+            _ => &[],
+        }
     }
     pub fn as_i64(&self) -> &[i64] {
-        match self { ColData::I64(v) => v, _ => &[] }
+        match self {
+            ColData::I64(v) => v,
+            ColData::ArrowI64(a) => a.as_any().downcast_ref::<Int64Array>().map(|x| x.values().as_ref()).unwrap_or(&[]),
+            _ => &[],
+        }
+    }
+    pub fn ptr(&self) -> *mut std::ffi::c_void {
+        match self {
+            ColData::F64(v) => v.as_ptr() as *mut std::ffi::c_void,
+            ColData::I64(v) => v.as_ptr() as *mut std::ffi::c_void,
+            ColData::ArrowF64(a) => a.as_any().downcast_ref::<Float64Array>()
+                .map(|x| x.values().as_ptr() as *mut std::ffi::c_void).unwrap_or(std::ptr::null_mut()),
+            ColData::ArrowI64(a) => a.as_any().downcast_ref::<Int64Array>()
+                .map(|x| x.values().as_ptr() as *mut std::ffi::c_void).unwrap_or(std::ptr::null_mut()),
+        }
     }
 }
 
@@ -93,6 +118,8 @@ pub fn table_to_bin(tbl: &IoTable) -> Vec<u8> {
         match data {
             ColData::F64(v) => bt.add_f64(name, v),
             ColData::I64(v) => bt.add_i64(name, v),
+            ColData::ArrowF64(_) => bt.add_f64(name, data.as_f64()),
+            ColData::ArrowI64(_) => bt.add_i64(name, data.as_i64()),
         }
     }
     bt.finish()
@@ -143,7 +170,7 @@ pub unsafe extern "C" fn kbt_io_col_type(h: *const IoTable, i: usize) -> i32 {
     if h.is_null() { return -1; }
     let t = &*h;
     if i >= t.cols.len() { return -1; }
-    match t.cols[i].1 { ColData::F64(_) => 0, ColData::I64(_) => 1 }
+    match t.cols[i].1 { ColData::F64(_) | ColData::ArrowF64(_) => 0, ColData::I64(_) | ColData::ArrowI64(_) => 1 }
 }
 
 #[no_mangle]
@@ -159,10 +186,7 @@ pub unsafe extern "C" fn kbt_io_col_ptr(h: *const IoTable, i: usize) -> *mut std
     if h.is_null() { return std::ptr::null_mut(); }
     let t = &*h;
     if i >= t.cols.len() { return std::ptr::null_mut(); }
-    match &t.cols[i].1 {
-        ColData::F64(v) => v.as_ptr() as *mut std::ffi::c_void,
-        ColData::I64(v) => v.as_ptr() as *mut std::ffi::c_void,
-    }
+    t.cols[i].1.ptr()
 }
 
 #[no_mangle]

@@ -1,5 +1,5 @@
 //! Streaming pure-Rust CSV reader -> typed column table (zero-copy into NumPy).
-use crate::io_bin::{table_to_bin, BinTable, IoTable};
+use crate::io_bin::{table_to_bin, IoTable};
 use std::ffi::CStr;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -30,14 +30,24 @@ enum ColAcc {
     Bad,
 }
 
+#[inline]
+fn bytes_as_str(b: &[u8]) -> Option<&str> {
+    if b.is_ascii() {
+        Some(unsafe { std::str::from_utf8_unchecked(b) })
+    } else {
+        std::str::from_utf8(b).ok()
+    }
+}
+
 pub fn read_csv_table(path: &str) -> Result<IoTable, String> {
     let file = File::open(path).map_err(|e| format!("cannot read CSV: {e}"))?;
     let mut reader = BufReader::with_capacity(1 << 20, file);
-    let mut line = String::new();
-    if reader.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+    let mut line: Vec<u8> = Vec::with_capacity(1024);
+    if reader.read_until(b'\n', &mut line).map_err(|e| e.to_string())? == 0 {
         return Err("empty CSV file".to_string());
     }
-    let headers = split_csv_line(line.trim_end_matches(['\r', '\n']));
+    let header_str = std::str::from_utf8(&line[..]).map_err(|_| "invalid UTF-8 header".to_string())?;
+    let headers = split_csv_line(header_str.trim_end_matches(['\r', '\n']));
     let ncols = headers.len();
     let ts_flags: Vec<bool> = headers.iter().map(|h| is_ts_name(h)).collect();
     let mut cols: Vec<ColAcc> = (0..ncols)
@@ -48,49 +58,68 @@ pub fn read_csv_table(path: &str) -> Result<IoTable, String> {
 
     loop {
         line.clear();
-        let nread = reader.read_line(&mut line).map_err(|e| e.to_string())?;
+        let nread = reader.read_until(b'\n', &mut line).map_err(|e| e.to_string())?;
         if nread == 0 { break; }
-        let t = line.trim();
-        if t.is_empty() { continue; }
-        let quoted = t.contains('"');
+        let mut a = 0usize;
+        let mut e = line.len();
+        while a < e && line[a].is_ascii_whitespace() { a += 1; }
+        while e > a && line[e - 1].is_ascii_whitespace() { e -= 1; }
+        if a >= e { continue; }
+        let t = &line[a..e];
+        let quoted = t.contains(&b'"');
         if quoted {
-            owned_parts = split_csv_line(t);
+            let tstr = std::str::from_utf8(t).map_err(|_| "invalid UTF-8 in CSV".to_string())?;
+            owned_parts = split_csv_line(tstr);
             if owned_parts.len() < ncols { continue; }
+            for c in 0..ncols {
+                if matches!(cols[c], ColAcc::Bad) { continue; }
+                let raw = owned_parts[c].trim();
+                if ts_flags[c] {
+                    match raw.parse::<i64>() {
+                        Ok(x) => if let ColAcc::I(v) = &mut cols[c] { v.push(x); },
+                        Err(_) => { cols[c] = ColAcc::Bad; }
+                    }
+                } else if raw.is_empty() || raw.eq_ignore_ascii_case("nan") {
+                    if let ColAcc::F(v) = &mut cols[c] { v.push(f64::NAN); }
+                } else {
+                    match raw.parse::<f64>() {
+                        Ok(x) => if let ColAcc::F(v) = &mut cols[c] { v.push(x); },
+                        Err(_) => { cols[c] = ColAcc::Bad; }
+                    }
+                }
+            }
         } else {
             parts_idx.clear();
-            let b = t.as_bytes();
             let mut start = 0usize;
-            for i in 0..=b.len() {
-                if i == b.len() || b[i] == b',' {
-                    let mut a = start;
-                    let mut e = i;
-                    while a < e && b[a].is_ascii_whitespace() { a += 1; }
-                    while e > a && b[e - 1].is_ascii_whitespace() { e -= 1; }
-                    parts_idx.push((a, e));
+            for i in 0..=t.len() {
+                if i == t.len() || t[i] == b',' {
+                    let mut sa = start;
+                    let mut ea = i;
+                    while sa < ea && t[sa].is_ascii_whitespace() { sa += 1; }
+                    while ea > sa && t[ea - 1].is_ascii_whitespace() { ea -= 1; }
+                    parts_idx.push((sa, ea));
                     start = i + 1;
                 }
             }
             if parts_idx.len() < ncols { continue; }
-        }
-        for c in 0..ncols {
-            if matches!(cols[c], ColAcc::Bad) { continue; }
-            let raw = if quoted {
-                owned_parts[c].trim()
-            } else {
-                let (a, e) = parts_idx[c];
-                &t[a..e]
-            };
-            if ts_flags[c] {
-                match raw.parse::<i64>() {
-                    Ok(x) => if let ColAcc::I(v) = &mut cols[c] { v.push(x); },
-                    Err(_) => { cols[c] = ColAcc::Bad; }
-                }
-            } else if raw.is_empty() || raw.eq_ignore_ascii_case("nan") {
-                if let ColAcc::F(v) = &mut cols[c] { v.push(f64::NAN); }
-            } else {
-                match raw.parse::<f64>() {
-                    Ok(x) => if let ColAcc::F(v) = &mut cols[c] { v.push(x); },
-                    Err(_) => { cols[c] = ColAcc::Bad; }
+            for c in 0..ncols {
+                if matches!(cols[c], ColAcc::Bad) { continue; }
+                let (sa, ea) = parts_idx[c];
+                let raw = &t[sa..ea];
+                if ts_flags[c] {
+                    let parsed = bytes_as_str(raw).and_then(|s| s.parse::<i64>().ok());
+                    match parsed {
+                        Some(x) => if let ColAcc::I(v) = &mut cols[c] { v.push(x); },
+                        None => { cols[c] = ColAcc::Bad; }
+                    }
+                } else if raw.is_empty() || raw.eq_ignore_ascii_case(b"nan") {
+                    if let ColAcc::F(v) = &mut cols[c] { v.push(f64::NAN); }
+                } else {
+                    let parsed = bytes_as_str(raw).and_then(|s| s.parse::<f64>().ok());
+                    match parsed {
+                        Some(x) => if let ColAcc::F(v) = &mut cols[c] { v.push(x); },
+                        None => { cols[c] = ColAcc::Bad; }
+                    }
                 }
             }
         }
@@ -134,5 +163,3 @@ pub unsafe extern "C" fn kbt_io_free_bin(p: *mut u8, len: usize) {
     }
 }
 
-#[allow(dead_code)]
-fn _bin_table_unused(_: &mut BinTable) {}

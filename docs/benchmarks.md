@@ -52,3 +52,24 @@ python benchmarks/bench_kernels.py
 ```
 
 The multi-symbol/walk-forward native paths are parity-tested against the Python orchestration loop in `tests/test_perf_kernels.py`.
+
+Second optimisation pass (measured against commit `75665ba`, same Debian machine):
+
+| workload | before | after | speedup |
+| --- | ---: | ---: | ---: |
+| options `bs_price` 1M points with mixed `call`/`put` array right | 412 ms | 51 ms | **~8.1× faster** |
+| `prepare_blocks` 4M bars | 76.2 ms | 10.4 ms | **~7.3× faster** |
+| `metrics.stats()` per call | 304 µs | 58 µs | **~5.2× faster** |
+| dense threshold sweep 100 configs × 1M bars | 828 ms | 597 ms | **~1.39× faster** |
+| generic grid sweep 36 combos × 200k bars | 56.9 ms | 43.7 ms | ~1.30× faster |
+| options model-priced backtest 100k bars × 4 legs | 27.6 ms | 19.2 ms | ~1.44× faster |
+| walk-forward 20 combos × 200k bars | 89.4 ms | 76.8 ms | ~1.16× faster |
+
+This pass adds: Rust right-mask decoding for fixed-width string arrays, Rust
+`prepare_blocks`, a fused metrics bundle, generic sweep/random-sweep Rust worker
+pool with static rule bitset caching, zero-copy Rust result/sweep arrays,
+zero-copy Arrow single-batch Parquet/Feather columns, byte-streaming CSV parsing,
+in-place rule arithmetic (Cow column views), Rust Chicago trading-day grouping
+(DST/roll-hour parity with pandas), and smaller dense-sweep allocations/copies.
+An OFI AVX2 variant was benchmarked but reverted after it measured slower than
+the scalar parallel kernel.

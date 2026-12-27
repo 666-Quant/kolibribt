@@ -400,6 +400,47 @@ def stats(
     eq = np.asarray(day_eq, dtype=np.float64).reshape(-1)
     if len(eq) == 0:
         eq = np.ones(1)
+    if _use_rust() and hasattr(_rust, "metric_stats_bundle"):
+        p_arr = np.asarray(pnls, dtype=np.float64).reshape(-1) if pnls is not None else np.empty(0)
+        if hasattr(_rust.load_library(), "kbt_metric_stats_bundle"):
+            raw = _rust.metric_stats_bundle(eq, p_arr)
+            raw = np.asarray(raw, dtype=np.float64)
+            n_days = int(len(eq))
+            # trade_stats keys order
+            def _f(i: int) -> float | None:
+                v = float(raw[i])
+                return None if not math.isfinite(v) else v
+            trades = int(round(float(raw[0]))) if math.isfinite(float(raw[0])) else 0
+            tpm = round(trades / (n_days / trading_days_per_month), 4) if n_days > 0 else None
+            mdd = float(max_drawdown_pct) if max_drawdown_pct is not None else float(raw[16])
+            mdur = int(max_drawdown_duration_bars) if max_drawdown_duration_bars is not None else int(raw[17])
+            cagr_v = float(raw[12])
+            out: dict[str, Any] = {
+                "trades": trades,
+                "trades_per_month": tpm,
+                "net_return_pct": _round(float(raw[11]), 4),
+                "cagr_pct": _round(((cagr_v if math.isfinite(cagr_v) else 0.0) * 100.0), 4) if n_days > 1 else None,
+                "net_sharpe": _round(float(raw[13]), 4),
+                "sortino": _round(float(raw[14]), 4),
+                "calmar": _round(float(raw[15]), 4),
+                "profit_factor": _round(float(raw[2]), 4),
+                "max_drawdown_pct": round(mdd, 4),
+                "max_drawdown_duration_bars": int(mdur),
+                "win_rate": _round(float(raw[1]), 4),
+                "avg_trade_usd": _round(float(raw[4]), 4),
+                "avg_win_usd": _round(float(raw[5]), 4),
+                "avg_loss_usd": _round(float(raw[6]), 4),
+                "expectancy_usd": _round(float(raw[3]), 4),
+                "gross_win_usd": _round(float(raw[7]), 4) or 0.0,
+                "gross_loss_usd": _round(float(raw[8]), 4) or 0.0,
+                "net_trade_pnl_usd": _round(float(raw[9]), 4) or 0.0,
+                "top_trade_pnl_frac": _round(float(raw[10]), 4),
+                "n_days": n_days,
+            }
+            dist_keys = ("skew", "kurtosis", "var95_pct", "cvar95_pct", "best_day_pct", "worst_day_pct")
+            for i, k in enumerate(dist_keys):
+                out[k] = _round(float(raw[18 + i]), 6)
+            return out
     d_ret = daily_returns(eq, base=1.0)
     ts = trade_stats(pnls)
     n_days = int(len(d_ret))

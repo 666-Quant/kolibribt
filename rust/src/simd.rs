@@ -505,3 +505,96 @@ mod tests {
         for i in 0..n { assert_eq!(c[i], y[i].max(-1.5).min(2.0)); }
     }
 }
+
+/// In-place arithmetic on a mutable destination array.
+/// `op`: 0=+, 1=-, 2=*, 3=/.
+pub fn arith_inplace_arr_scalar(dst: &mut [f64], s: f64, scalar_left: bool, op: u8) {
+    let n = dst.len();
+    #[cfg(target_arch = "x86_64")]
+    if avx2_available() {
+        unsafe { arith_inplace_arr_scalar_avx2(dst, s, scalar_left, op); }
+        return;
+    }
+    for i in 0..n {
+        dst[i] = match (op, scalar_left) {
+            (0, _) => dst[i] + s,
+            (1, false) => dst[i] - s,
+            (1, true) => s - dst[i],
+            (2, _) => dst[i] * s,
+            (3, false) => dst[i] / s,
+            _ => s / dst[i],
+        };
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn arith_inplace_arr_scalar_avx2(dst: &mut [f64], s: f64, scalar_left: bool, op: u8) {
+    use std::arch::x86_64::*;
+    let n = dst.len();
+    let vs = _mm256_set1_pd(s);
+    let mut i = 0usize;
+    while i + 4 <= n {
+        let va = _mm256_loadu_pd(dst.as_ptr().add(i));
+        let r = match (op, scalar_left) {
+            (0, _) => _mm256_add_pd(va, vs),
+            (1, false) => _mm256_sub_pd(va, vs),
+            (1, true) => _mm256_sub_pd(vs, va),
+            (2, _) => _mm256_mul_pd(va, vs),
+            (3, false) => _mm256_div_pd(va, vs),
+            _ => _mm256_div_pd(vs, va),
+        };
+        _mm256_storeu_pd(dst.as_mut_ptr().add(i), r);
+        i += 4;
+    }
+    while i < n {
+        dst[i] = match (op, scalar_left) {
+            (0, _) => dst[i] + s,
+            (1, false) => dst[i] - s,
+            (1, true) => s - dst[i],
+            (2, _) => dst[i] * s,
+            (3, false) => dst[i] / s,
+            _ => s / dst[i],
+        };
+        i += 1;
+    }
+}
+
+pub fn arith_inplace_arr_arr(dst: &mut [f64], b: &[f64], op: u8) {
+    let n = dst.len().min(b.len());
+    #[cfg(target_arch = "x86_64")]
+    if avx2_available() {
+        unsafe { arith_inplace_arr_arr_avx2(&mut dst[..n], &b[..n], op); }
+        return;
+    }
+    for i in 0..n {
+        dst[i] = match op {
+            0 => dst[i] + b[i], 1 => dst[i] - b[i], 2 => dst[i] * b[i], _ => dst[i] / b[i],
+        };
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn arith_inplace_arr_arr_avx2(dst: &mut [f64], b: &[f64], op: u8) {
+    use std::arch::x86_64::*;
+    let n = dst.len();
+    let mut i = 0usize;
+    while i + 4 <= n {
+        let va = _mm256_loadu_pd(dst.as_ptr().add(i));
+        let vb = _mm256_loadu_pd(b.as_ptr().add(i));
+        let r = match op {
+            0 => _mm256_add_pd(va, vb), 1 => _mm256_sub_pd(va, vb),
+            2 => _mm256_mul_pd(va, vb), _ => _mm256_div_pd(va, vb),
+        };
+        _mm256_storeu_pd(dst.as_mut_ptr().add(i), r);
+        i += 4;
+    }
+    while i < n {
+        dst[i] = match op {
+            0 => dst[i] + b[i], 1 => dst[i] - b[i], 2 => dst[i] * b[i], _ => dst[i] / b[i],
+        };
+        i += 1;
+    }
+}
+

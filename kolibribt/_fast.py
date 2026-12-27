@@ -91,7 +91,11 @@ def prepare_signals_fast(le, lx, se, sx) -> tuple[np.ndarray, np.ndarray, np.nda
 
 
 def prepare_blocks(high, low, block_size: int = BLOCK_SIZE) -> tuple[np.ndarray, np.ndarray, int]:
-    """Per-block ``(high_max, low_min, block_size)`` summaries."""
+    """Per-block ``(high_max, low_min, block_size)`` summaries (Rust when available)."""
+    if _rust.backend() == "rust":
+        res = _rust.prepare_blocks(high, low, block_size)
+        if res is not None:
+            return res
     h = np.ascontiguousarray(np.asarray(high, dtype=np.float64).reshape(-1))
     l = np.ascontiguousarray(np.asarray(low, dtype=np.float64).reshape(-1))
     if h.shape[0] != l.shape[0]:

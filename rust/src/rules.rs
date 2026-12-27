@@ -6,7 +6,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::CStr;
 use std::os::raw::c_char;
-use std::rc::Rc;
+use std::borrow::Cow;
+use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 enum Tok {
@@ -324,22 +325,16 @@ fn is_bool_root(e: &Expr) -> bool {
 }
 
 #[derive(Clone)]
-enum Val {
-    Arr(Vec<f64>),
+enum Val<'a> {
+    Arr(Cow<'a, [f64]>),
     Scalar(f64),
 }
 
-impl Val {
-    fn scalar_or_arr(&self, n: usize) -> Vec<f64> {
-        match self {
-            Val::Arr(v) => v.clone(),
-            Val::Scalar(x) => vec![*x; n],
-        }
-    }
-    fn map1<F: Fn(f64) -> f64>(&self, n: usize, f: F) -> Val {
+impl<'a> Val<'a> {
+    fn map1<F: Fn(f64) -> f64>(&self, _n: usize, f: F) -> Val<'a> {
         match self {
             Val::Scalar(x) => Val::Scalar(f(*x)),
-            Val::Arr(v) => Val::Arr(v.iter().map(|x| f(*x)).collect()),
+            Val::Arr(v) => Val::Arr(Cow::Owned(v.iter().map(|x| f(*x)).collect())),
         }
     }
     fn truthy_arr(&self, n: usize) -> Vec<u8> {
@@ -350,19 +345,27 @@ impl Val {
     }
 }
 
-fn map2<F: Fn(f64, f64) -> f64>(a: &Val, b: &Val, n: usize, f: F) -> Val {
+#[inline]
+fn val_at(v: &Val<'_>, i: usize) -> f64 {
+    match v {
+        Val::Scalar(x) => *x,
+        Val::Arr(a) => a[i],
+    }
+}
+
+fn map2<'a, F: Fn(f64, f64) -> f64>(a: &Val<'a>, b: &Val<'a>, n: usize, f: F) -> Val<'a> {
     match (a, b) {
         (Val::Scalar(x), Val::Scalar(y)) => Val::Scalar(f(*x, *y)),
-        (Val::Arr(x), Val::Scalar(y)) => Val::Arr(x.iter().map(|v| f(*v, *y)).collect()),
-        (Val::Scalar(x), Val::Arr(y)) => Val::Arr(y.iter().map(|v| f(*x, *v)).collect()),
+        (Val::Arr(x), Val::Scalar(y)) => Val::Arr(Cow::Owned(x.iter().map(|v| f(*v, *y)).collect())),
+        (Val::Scalar(x), Val::Arr(y)) => Val::Arr(Cow::Owned(y.iter().map(|v| f(*x, *v)).collect())),
         (Val::Arr(x), Val::Arr(y)) => {
             let m = x.len().min(y.len()).min(n);
-            Val::Arr((0..m).map(|i| f(x[i], y[i])).collect())
+            Val::Arr(Cow::Owned((0..m).map(|i| f(x[i], y[i])).collect()))
         }
     }
 }
 
-fn map2_bool<F: Fn(f64, f64) -> bool>(a: &Val, b: &Val, n: usize, f: F) -> Val {
+fn map2_bool<'a, F: Fn(f64, f64) -> bool>(a: &Val<'a>, b: &Val<'a>, n: usize, f: F) -> Val<'a> {
     let arr = match (a, b) {
         (Val::Scalar(x), Val::Scalar(y)) => return Val::Scalar(if f(*x, *y) { 1.0 } else { 0.0 }),
         (Val::Arr(x), Val::Scalar(y)) => x.iter().map(|v| if f(*v, *y) { 1.0 } else { 0.0 }).collect(),
@@ -372,10 +375,10 @@ fn map2_bool<F: Fn(f64, f64) -> bool>(a: &Val, b: &Val, n: usize, f: F) -> Val {
             (0..m).map(|i| if f(x[i], y[i]) { 1.0 } else { 0.0 }).collect()
         }
     };
-    Val::Arr(arr)
+    Val::Arr(Cow::Owned(arr))
 }
 
-fn logical_op(a: &Val, b: &Val, n: usize, op: &str) -> Val {
+fn logical_op<'a>(a: &Val<'a>, b: &Val<'a>, n: usize, op: &str) -> Val<'a> {
     match (a, b) {
         (Val::Scalar(x), Val::Scalar(y)) => {
             let tx = x.is_nan() || *x != 0.0;
@@ -403,7 +406,7 @@ fn logical_op(a: &Val, b: &Val, n: usize, op: &str) -> Val {
                 };
                 out[i] = if r { 1.0 } else { 0.0 };
             }
-            Val::Arr(out)
+            Val::Arr(Cow::Owned(out))
         }
     }
 }
@@ -414,24 +417,24 @@ struct Eval<'a> {
     params: &'a [f64],
 }
 
-fn scalar_arg(v: &Val, name: &str) -> Result<f64, String> {
+fn scalar_arg(v: &Val<'_>, name: &str) -> Result<f64, String> {
     match v {
         Val::Scalar(x) => Ok(*x),
         Val::Arr(a) => if a.len() == 1 { Ok(a[0]) } else { Err(format!("{name} must be a scalar")) },
     }
 }
 
-fn array_arg(v: &Val, n: usize, name: &str) -> Result<Vec<f64>, String> {
+fn array_arg<'b>(v: &'b Val<'_>, n: usize, name: &str) -> Result<Cow<'b, [f64]>, String> {
     match v {
         Val::Arr(a) => {
             if a.len() != n { return Err(format!("{name} length mismatch")); }
-            Ok(a.clone())
+            Ok(Cow::Borrowed(a.as_ref()))
         }
         Val::Scalar(_) => Err(format!("{name} must be an array expression")),
     }
 }
 
-fn eval_call(name: &str, args: &[Val], n: usize) -> Result<Val, String> {
+fn eval_call<'a>(name: &str, args: &[Val<'a>], n: usize) -> Result<Val<'a>, String> {
     let need = |k: usize| -> Result<(), String> {
         if args.len() != k { Err(format!("function {name} expects {k} arguments, got {}", args.len())) } else { Ok(()) }
     };
@@ -455,11 +458,9 @@ fn eval_call(name: &str, args: &[Val], n: usize) -> Result<Val, String> {
         "where" => {
             need(3)?;
             let cond = args[0].truthy_arr(n);
-            let a = args[1].scalar_or_arr(n);
-            let b = args[2].scalar_or_arr(n);
             let mut out = vec![0.0f64; n];
-            for i in 0..n { out[i] = if cond[i] != 0 { a[i] } else { b[i] }; }
-            Ok(Val::Arr(out))
+            for i in 0..n { out[i] = if cond[i] != 0 { val_at(&args[1], i) } else { val_at(&args[2], i) }; }
+            Ok(Val::Arr(Cow::Owned(out)))
         }
         "shift" | "diff" | "change" | "rolling_mean" | "rolling_std" | "rolling_min"
         | "rolling_max" | "sma" | "ema" | "wma" | "rsi" | "zscore" => {
@@ -467,21 +468,22 @@ fn eval_call(name: &str, args: &[Val], n: usize) -> Result<Val, String> {
             let x = array_arg(&args[0], n, name)?;
             let p = scalar_arg(&args[1], "period")? as i64;
             let mut out = vec![f64::NAN; n];
+            let xs: &[f64] = x.as_ref();
             match name {
-                "shift" => ind::shift_core(&x, p, &mut out),
-                "diff" => ind::diff_core(&x, p, &mut out),
-                "change" => ind::change_core(&x, p, &mut out),
-                "rolling_mean" | "sma" => ind::rolling_mean_core(&x, p, &mut out),
-                "rolling_std" => ind::rolling_std_core(&x, p, 0, &mut out),
-                "rolling_min" => ind::rolling_minmax_core(&x, p, false, &mut out),
-                "rolling_max" => ind::rolling_minmax_core(&x, p, true, &mut out),
-                "ema" => ind::ema_core(&x, p, &mut out),
-                "wma" => ind::wma_core(&x, p, &mut out),
-                "rsi" => ind::rsi_core(&x, p, &mut out),
-                "zscore" => ind::zscore_core(&x, p, &mut out),
+                "shift" => ind::shift_core(xs, p, &mut out),
+                "diff" => ind::diff_core(xs, p, &mut out),
+                "change" => ind::change_core(xs, p, &mut out),
+                "rolling_mean" | "sma" => ind::rolling_mean_core(xs, p, &mut out),
+                "rolling_std" => ind::rolling_std_core(xs, p, 0, &mut out),
+                "rolling_min" => ind::rolling_minmax_core(xs, p, false, &mut out),
+                "rolling_max" => ind::rolling_minmax_core(xs, p, true, &mut out),
+                "ema" => ind::ema_core(xs, p, &mut out),
+                "wma" => ind::wma_core(xs, p, &mut out),
+                "rsi" => ind::rsi_core(xs, p, &mut out),
+                "zscore" => ind::zscore_core(xs, p, &mut out),
                 _ => {}
             }
-            Ok(Val::Arr(out))
+            Ok(Val::Arr(Cow::Owned(out)))
         }
         "atr" => {
             need(4)?;
@@ -491,7 +493,7 @@ fn eval_call(name: &str, args: &[Val], n: usize) -> Result<Val, String> {
             let p = scalar_arg(&args[3], "period")? as i64;
             let mut out = vec![f64::NAN; n];
             ind::atr_core(&h, &l, &c, p, &mut out);
-            Ok(Val::Arr(out))
+            Ok(Val::Arr(Cow::Owned(out)))
         }
         "vwap" => {
             need(2)?;
@@ -499,7 +501,7 @@ fn eval_call(name: &str, args: &[Val], n: usize) -> Result<Val, String> {
             let v = array_arg(&args[1], n, "volume")?;
             let mut out = vec![f64::NAN; n];
             ind::vwap_core(&p, &v, &mut out);
-            Ok(Val::Arr(out))
+            Ok(Val::Arr(Cow::Owned(out)))
         }
         "bb_upper" | "bb_lower" => {
             if !(args.len() == 2 || args.len() == 3) { return Err(format!("function {name} expects 2 or 3 arguments")); }
@@ -508,7 +510,7 @@ fn eval_call(name: &str, args: &[Val], n: usize) -> Result<Val, String> {
             let ns = if args.len() == 3 { scalar_arg(&args[2], "num_std")? } else { 2.0 };
             let mut out = vec![f64::NAN; n];
             ind::bb_core(&x, w, ns, name == "bb_upper", &mut out);
-            Ok(Val::Arr(out))
+            Ok(Val::Arr(Cow::Owned(out)))
         }
         "cross_above" | "cross_below" => {
             need(2)?;
@@ -516,33 +518,32 @@ fn eval_call(name: &str, args: &[Val], n: usize) -> Result<Val, String> {
             let b = array_arg(&args[1], n, "b")?;
             let mut u = vec![0u8; n];
             ind::cross_core(&a, &b, name == "cross_above", &mut u);
-            Ok(Val::Arr(u.into_iter().map(|v| v as f64).collect()))
+            Ok(Val::Arr(Cow::Owned(u.into_iter().map(|v| v as f64).collect())))
         }
         _ => Err(format!("unknown function in rule expression: {name:?}")),
     }
 }
 
-fn eval_expr(e: &Expr, env: &Eval) -> Result<Val, String> {
+fn eval_expr<'a>(e: &Expr, env: &Eval<'a>) -> Result<Val<'a>, String> {
     match e {
         Expr::Num(v) => Ok(Val::Scalar(*v)),
-        Expr::Col(i) => Ok(Val::Arr(env.cols[*i].to_vec())),
+        Expr::Col(i) => Ok(Val::Arr(Cow::Borrowed(env.cols[*i]))),
         Expr::Param(i) => Ok(Val::Scalar(env.params[*i])),
         Expr::Unary(op, a) => {
             let v = eval_expr(a, env)?;
             match op.as_str() {
                 "-" => match v {
                     Val::Scalar(x) => Ok(Val::Scalar(-x)),
-                    Val::Arr(x) => {
-                        let mut out = vec![0.0f64; x.len()];
-                        crate::simd::arith_arr_scalar(&x, -1.0, 2, false, &mut out);
-                        Ok(Val::Arr(out))
+                    Val::Arr(mut x) => {
+                        for v in x.to_mut().iter_mut() { *v = -*v; }
+                        Ok(Val::Arr(x))
                     }
                 },
                 "~" | "not" => {
                     let t = v.truthy_arr(env.n);
                     match v {
                         Val::Scalar(_) => Ok(Val::Scalar(if t[0] == 0 { 1.0 } else { 0.0 })),
-                        Val::Arr(_) => Ok(Val::Arr(t.into_iter().map(|x| if x == 0 { 1.0 } else { 0.0 }).collect())),
+                        Val::Arr(_) => Ok(Val::Arr(Cow::Owned(t.into_iter().map(|x| if x == 0 { 1.0 } else { 0.0 }).collect()))),
                     }
                 }
                 _ => Err(format!("unsupported unary operator: {op}")),
@@ -553,10 +554,10 @@ fn eval_expr(e: &Expr, env: &Eval) -> Result<Val, String> {
             let vb = eval_expr(b, env)?;
             match op.as_str() {
                 "&" | "|" | "^" | "and" | "or" => Ok(logical_op(&va, &vb, env.n, op)),
-                "+" => Ok(binary_arith(&va, &vb, env.n, 0)),
-                "-" => Ok(binary_arith(&va, &vb, env.n, 1)),
-                "*" => Ok(binary_arith(&va, &vb, env.n, 2)),
-                "/" => Ok(binary_arith(&va, &vb, env.n, 3)),
+                "+" => Ok(binary_arith(va, vb, env.n, 0)),
+                "-" => Ok(binary_arith(va, vb, env.n, 1)),
+                "*" => Ok(binary_arith(va, vb, env.n, 2)),
+                "/" => Ok(binary_arith(va, vb, env.n, 3)),
                 "%" => Ok(map2(&va, &vb, env.n, |x, y| if y == 0.0 || x.is_nan() || y.is_nan() { f64::NAN } else { x - y * (x / y).floor() })),
                 "**" => Ok(map2(&va, &vb, env.n, |x, y| x.powf(y))),
                 _ => Err(format!("unsupported operator: {op}")),
@@ -583,16 +584,15 @@ fn eval_expr(e: &Expr, env: &Eval) -> Result<Val, String> {
             let vb = eval_expr(body, env)?;
             let ve = eval_expr(orelse, env)?;
             let cond = vt.truthy_arr(env.n);
-            let a = vb.scalar_or_arr(env.n);
-            let b = ve.scalar_or_arr(env.n);
             if matches!(vb, Val::Scalar(_)) && matches!(ve, Val::Scalar(_)) && matches!(vt, Val::Scalar(_)) {
-                return Ok(Val::Scalar(if cond[0] != 0 { a[0] } else { b[0] }));
+                let a = val_at(&vb, 0); let b = val_at(&ve, 0);
+                return Ok(Val::Scalar(if cond[0] != 0 { a } else { b }));
             }
             let mut out = vec![0.0f64; env.n];
             for i in 0..env.n {
-                out[i] = if cond[i] != 0 { a[i] } else { b[i] };
+                out[i] = if cond[i] != 0 { val_at(&vb, i) } else { val_at(&ve, i) };
             }
-            Ok(Val::Arr(out))
+            Ok(Val::Arr(Cow::Owned(out)))
         }
         Expr::Call(name, arg_exprs) => {
             let mut args = Vec::with_capacity(arg_exprs.len());
@@ -740,7 +740,7 @@ fn flip_cmp(op: &str) -> &'static str {
     }
 }
 
-fn scalar_expr(e: &Expr, env: &Eval) -> Option<f64> {
+fn scalar_expr(e: &Expr, env: &Eval<'_>) -> Option<f64> {
     match e {
         Expr::Num(v) => Some(*v),
         Expr::Param(i) => Some(env.params[*i]),
@@ -750,7 +750,7 @@ fn scalar_expr(e: &Expr, env: &Eval) -> Option<f64> {
     }
 }
 
-fn compare_bits(expr: &Expr, env: &Eval) -> Result<Option<Vec<u64>>, String> {
+fn compare_bits(expr: &Expr, env: &Eval<'_>) -> Result<Option<Vec<u64>>, String> {
     let Expr::Compare(op, a, b) = expr else { return Ok(None); };
     let Some(code) = cmp_code(op) else { return Ok(None); };
     let nw = words_for(env.n);
@@ -783,7 +783,7 @@ fn compare_bits(expr: &Expr, env: &Eval) -> Result<Option<Vec<u64>>, String> {
     }
 }
 
-fn compile_bits(e: &Expr, env: &Eval) -> Result<Option<Vec<u64>>, String> {
+fn compile_bits(e: &Expr, env: &Eval<'_>) -> Result<Option<Vec<u64>>, String> {
     match e {
         Expr::Compare(..) => compare_bits(e, env),
         Expr::Unary(op, a) if op == "not" || op == "~" => {
@@ -814,7 +814,7 @@ fn compile_bits(e: &Expr, env: &Eval) -> Result<Option<Vec<u64>>, String> {
     }
 }
 
-fn binary_arith(a: &Val, b: &Val, n: usize, op: u8) -> Val {
+fn binary_arith<'a>(a: Val<'a>, b: Val<'a>, n: usize, op: u8) -> Val<'a> {
     match (a, b) {
         (Val::Scalar(x), Val::Scalar(y)) => {
             let r = match op {
@@ -822,21 +822,23 @@ fn binary_arith(a: &Val, b: &Val, n: usize, op: u8) -> Val {
             };
             Val::Scalar(r)
         }
-        (Val::Arr(x), Val::Scalar(y)) => {
-            let mut out = vec![0.0f64; x.len()];
-            crate::simd::arith_arr_scalar(x, *y, op, false, &mut out);
-            Val::Arr(out)
+        (Val::Arr(mut x), Val::Scalar(y)) => {
+            crate::simd::arith_inplace_arr_scalar(x.to_mut().as_mut_slice(), y, false, op);
+            Val::Arr(x)
         }
-        (Val::Scalar(x), Val::Arr(y)) => {
-            let mut out = vec![0.0f64; y.len()];
-            crate::simd::arith_arr_scalar(y, *x, op, true, &mut out);
-            Val::Arr(out)
+        (Val::Scalar(x), Val::Arr(mut y)) => {
+            crate::simd::arith_inplace_arr_scalar(y.to_mut().as_mut_slice(), x, true, op);
+            Val::Arr(y)
         }
-        (Val::Arr(x), Val::Arr(y)) => {
+        (Val::Arr(mut x), Val::Arr(y)) => {
             let m = x.len().min(y.len()).min(n);
-            let mut out = vec![0.0f64; m];
-            crate::simd::arith_arr_arr(&x[..m], &y[..m], op, &mut out);
-            Val::Arr(out)
+            if m == 0 { return Val::Arr(Cow::Owned(Vec::new())); }
+            let mut owned: Vec<f64> = match &mut x {
+                Cow::Borrowed(s) => s[..m].to_vec(),
+                Cow::Owned(v) => { v.truncate(m); std::mem::take(v) }
+            };
+            crate::simd::arith_inplace_arr_arr(&mut owned, &y[..m], op);
+            Val::Arr(Cow::Owned(owned))
         }
     }
 }
@@ -866,16 +868,16 @@ struct CachedRule {
 type RuleKey = (String, Vec<String>, Vec<String>);
 
 thread_local! {
-    static RULE_CACHE: RefCell<HashMap<RuleKey, Rc<CachedRule>>> = RefCell::new(HashMap::new());
+    static RULE_CACHE: RefCell<HashMap<RuleKey, Arc<CachedRule>>> = RefCell::new(HashMap::new());
 }
 
-fn parse_cached(expr: &str, columns: &[String], params: &[String]) -> Result<Rc<CachedRule>, String> {
+fn parse_cached(expr: &str, columns: &[String], params: &[String]) -> Result<Arc<CachedRule>, String> {
     let key: RuleKey = (expr.to_string(), columns.to_vec(), params.to_vec());
     if let Some(hit) = RULE_CACHE.with(|cache| cache.borrow().get(&key).cloned()) {
         return Ok(hit);
     }
     let (ast, used_cols, used_params, flags) = parse_with(expr, columns, params)?;
-    let compiled = Rc::new(CachedRule { ast, used_cols, used_params, flags });
+    let compiled = Arc::new(CachedRule { ast, used_cols, used_params, flags });
     RULE_CACHE.with(|cache| {
         let mut map = cache.borrow_mut();
         if map.len() >= 512 {
@@ -905,6 +907,32 @@ fn eval_compiled_bits(compiled: &CachedRule, col_data: &[&[f64]], param_vals: &[
             Ok(words)
         }
     }
+}
+
+#[derive(Clone)]
+pub struct PreparedRule {
+    compiled: Arc<CachedRule>,
+}
+
+pub fn prepare_rule(expr: &str, columns: &[String], params: &[String]) -> Result<PreparedRule, String> {
+    Ok(PreparedRule { compiled: parse_cached(expr, columns, params)? })
+}
+
+impl PreparedRule {
+    pub fn used_params(&self) -> &[usize] { &self.compiled.used_params }
+}
+
+pub fn eval_prepared_bits(
+    rule: &PreparedRule,
+    col_data: &[&[f64]],
+    param_vals: &[f64],
+    n: usize,
+) -> Result<Vec<u64>, String> {
+    eval_compiled_bits(&rule.compiled, col_data, param_vals, n)
+}
+
+pub fn rule_param_indices(expr: &str, columns: &[String], params: &[String]) -> Result<Vec<usize>, String> {
+    Ok(parse_cached(expr, columns, params)?.used_params.clone())
 }
 
 pub fn eval_rule_mask(
@@ -1051,7 +1079,7 @@ mod tests {
         let env = Eval { n: 3, cols: vec![&dev, &d], params: &[0.2] };
         let v = eval_expr(&ast, &env).unwrap();
         match v {
-            Val::Arr(a) => { assert_eq!(a, vec![1.0, 0.0, 1.0]); }
+            Val::Arr(a) => { assert_eq!(a.as_ref(), &[1.0, 0.0, 1.0]); }
             _ => panic!("expected array"),
         }
     }
