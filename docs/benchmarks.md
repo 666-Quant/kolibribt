@@ -27,7 +27,28 @@ bash rust/build.sh
 python benchmarks/bench_sweep.py 200 4
 python benchmarks/bench_tick_l2.py
 python benchmarks/bench_options.py
+python benchmarks/bench_kernels.py
 cargo run --release --manifest-path rust/Cargo.toml --bin kolibri_rs -- bench
 ```
 
 See [`docs/benchmarks.md`](https://github.com/666-Quant/kolibribt/blob/main/docs/benchmarks.md) for the full matrix and benchmark notes. Historical comparison figures from older revisions (for example vectorbt's `Portfolio.from_order_func` at ~720 ms per million bars per config) were measured on different workloads and are not re-run here.
+
+Kernel/IO improvements (same Debian machine, 0.13.1 → current dev build; synthetic timing data):
+
+| workload | before | after | speedup / delta |
+| --- | ---: | ---: | ---: |
+| rules: 4M bars `(dev > thr) & (d > 0)` bitset | 77.1 ms | 7.1 ms | **~10.8× faster** |
+| metrics: 4M daily returns | 11.2 ms | 8.3 ms | ~1.35× faster |
+| indicators: 2M `diff(x, 1)` | 8.1 ms | 4.5 ms | ~1.8× faster |
+| tick: 1M `microprice` | 3.54 ms | 3.28 ms | ~1.08× faster |
+| CSV 1M×6 load (streaming + zero-copy): peak RSS / time | 235 MB / 0.81 s | 78 MB / 0.74 s | **−67% RSS** |
+| Parquet 1M×6 load (streaming + zero-copy): peak RSS / time | 176 MB / 0.14 s | 84 MB / 0.06 s | **−52% RSS, ~2.4× faster** |
+| walk-forward 500k bars, 20 combos, 7 windows, 4 workers | 0.49 s (Python outer loop) | 0.31 s (Rust outer loop) | ~1.6× faster |
+
+Reproduce kernel timings:
+
+```bash
+python benchmarks/bench_kernels.py
+```
+
+The multi-symbol/walk-forward native paths are parity-tested against the Python orchestration loop in `tests/test_perf_kernels.py`.

@@ -206,8 +206,58 @@ pub fn simulate_options_core(
     let mut closed_pnl = 0.0f64;
     let mut position = false;
     let mut entry_idx: i64 = -1;
-    let mut entry_eff = vec![0.0f64; n_legs];
+    let mut entry_cost = 0.0f64;
     let mut entry_fees = 0.0f64;
+    // Precompute weighted premium marks across legs with AVX2:
+    // mark_plain[i] = sum_k raw_k[i] * sign_k * qty_k * mult_k
+    // mark_exit[i]  = same with adverse exit slippage applied per leg.
+    let mut w_entry = vec![0.0f64; n_legs];
+    let mut w_plain = vec![0.0f64; n_legs];
+    let mut w_exit = vec![0.0f64; n_legs];
+    for k in 0..n_legs {
+        let sign = signs[k] as f64;
+        let qm = qty_abs[k] * mults[k];
+        let w = sign * qm;
+        let entry_factor = if signs[k] > 0 { 1.0 + slippage_frac } else { 1.0 - slippage_frac };
+        let exit_factor = if signs[k] > 0 { 1.0 - slippage_frac } else { 1.0 + slippage_frac };
+        w_plain[k] = w;
+        w_entry[k] = w * entry_factor;
+        w_exit[k] = w * exit_factor;
+    }
+    // Dense signal streams benefit from AVX2-precomputed leg-weighted marks;
+    // sparse strategies evaluate marks on demand to avoid O(n_legs * n) work.
+    let signals = ent.iter().filter(|&&v| v != 0).count() + ext.iter().filter(|&&v| v != 0).count();
+    let use_marks = signals * 8 >= n;
+    let mut mark_plain = Vec::new();
+    let mut mark_exit = Vec::new();
+    if use_marks {
+        mark_plain = vec![0.0f64; n];
+        mark_exit = vec![0.0f64; n];
+        for k in 0..n_legs {
+            let leg = &premiums[k * n..(k + 1) * n];
+            crate::simd::weighted_add(&mut mark_plain, leg, w_plain[k]);
+            crate::simd::weighted_add(&mut mark_exit, leg, w_exit[k]);
+        }
+    }
+    let entry_cost_at = |i: usize| -> f64 {
+        let mut c = 0.0;
+        for k in 0..n_legs {
+            c += premiums[k * n + i] * w_entry[k];
+        }
+        c
+    };
+    let plain_at = |i: usize| -> f64 {
+        if use_marks { return mark_plain[i]; }
+        let mut c = 0.0;
+        for k in 0..n_legs { c += premiums[k * n + i] * w_plain[k]; }
+        c
+    };
+    let exit_at = |i: usize| -> f64 {
+        if use_marks { return mark_exit[i]; }
+        let mut c = 0.0;
+        for k in 0..n_legs { c += premiums[k * n + i] * w_exit[k]; }
+        c
+    };
     let mut pending_entry_at: i64 = -1;
     let mut pending_exit_at: i64 = -1;
     let mut nt = 0usize;
@@ -222,19 +272,9 @@ pub fn simulate_options_core(
         let mut just_closed = false;
         if pending_exit_at == i64i && position {
             // close at signal exit price (adverse slippage)
-            let mut net_entry = 0.0;
-            let mut net_exit = 0.0;
-            let mut pnl = 0.0;
-            for k in 0..n_legs {
-                let raw = premiums[k * n + i];
-                let sign = signs[k] as f64;
-                let qm = qty_abs[k] * mults[k];
-                let ex = if signs[k] > 0 { raw * (1.0 - slippage_frac) } else { raw * (1.0 + slippage_frac) };
-                net_entry += entry_eff[k] * sign * qm;
-                net_exit += ex * sign * qm;
-                pnl += (ex - entry_eff[k]) * sign * qm;
-            }
-            pnl -= entry_fees + fee_one_side;
+            let net_entry = entry_cost;
+            let net_exit = exit_at(i);
+            let pnl = net_exit - net_entry - entry_fees - fee_one_side;
             closed_pnl += pnl;
             if nt < out_pnls.len() {
                 out_entry_idx[nt] = entry_idx;
@@ -267,27 +307,15 @@ pub fn simulate_options_core(
         if pending_entry_at == i64i && !position {
             entry_idx = i64i;
             entry_fees = fee_one_side;
-            for k in 0..n_legs {
-                let raw = premiums[k * n + i];
-                entry_eff[k] = if signs[k] > 0 { raw * (1.0 + slippage_frac) } else { raw * (1.0 - slippage_frac) };
-            }
+            entry_cost = entry_cost_at(i);
             position = true;
             pending_entry_at = -1;
         }
         if position && !just_closed && i64i >= max_expiry && i64i > entry_idx {
             // settle at expiry intrinsic (no slippage)
-            let mut net_entry = 0.0;
-            let mut net_exit = 0.0;
-            let mut pnl = 0.0;
-            for k in 0..n_legs {
-                let raw = premiums[k * n + i];
-                let sign = signs[k] as f64;
-                let qm = qty_abs[k] * mults[k];
-                net_entry += entry_eff[k] * sign * qm;
-                net_exit += raw * sign * qm;
-                pnl += (raw - entry_eff[k]) * sign * qm;
-            }
-            pnl -= entry_fees + fee_one_side;
+            let net_entry = entry_cost;
+            let net_exit = plain_at(i);
+            let pnl = net_exit - net_entry - entry_fees - fee_one_side;
             closed_pnl += pnl;
             if nt < out_pnls.len() {
                 out_entry_idx[nt] = entry_idx;
@@ -323,13 +351,7 @@ pub fn simulate_options_core(
             pending_exit_at = i64i + 1 + latency_events as i64;
         }
         let mut eq = if position {
-            let mut u = 0.0;
-            for k in 0..n_legs {
-                let raw = premiums[k * n + i];
-                let sign = signs[k] as f64;
-                let qm = qty_abs[k] * mults[k];
-                u += (raw - entry_eff[k]) * sign * qm;
-            }
+            let u = plain_at(i) - entry_cost;
             init_cash + closed_pnl + u - entry_fees
         } else {
             init_cash + closed_pnl
@@ -351,18 +373,9 @@ pub fn simulate_options_core(
         }
         if i == n - 1 && position {
             // end-of-data at last modelled premium, no slippage
-            let mut net_entry = 0.0;
-            let mut net_exit = 0.0;
-            let mut pnl = 0.0;
-            for k in 0..n_legs {
-                let raw = premiums[k * n + i];
-                let sign = signs[k] as f64;
-                let qm = qty_abs[k] * mults[k];
-                net_entry += entry_eff[k] * sign * qm;
-                net_exit += raw * sign * qm;
-                pnl += (raw - entry_eff[k]) * sign * qm;
-            }
-            pnl -= entry_fees + fee_one_side;
+            let net_entry = entry_cost;
+            let net_exit = plain_at(i);
+            let pnl = net_exit - net_entry - entry_fees - fee_one_side;
             closed_pnl += pnl;
             if nt < out_pnls.len() {
                 out_entry_idx[nt] = entry_idx;

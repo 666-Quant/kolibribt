@@ -54,6 +54,9 @@ KolibriBT is an event-sparse backtesting engine for bar, tick/L2 orderflow and o
 The native Rust core runs the same semantics across bar, tick/L2 and options engines, while Python stays a thin API and reporting layer. The core features include:
 
 - **Fast sweeps:** batch threshold sweeps over millions of bars with a Rust thread pool.
+- **SIMD kernels:** runtime-dispatched AVX2 paths for rule comparisons/arithmetic, metrics, indicators, tick features and dense options marks (scalar fallback on non-AVX2 CPUs).
+- **Zero-copy IO:** streaming Rust CSV/Parquet/Feather readers expose Rust-owned column buffers directly as NumPy views, avoiding intermediate packed buffers and Python copies.
+- **Rust orchestration:** multi-symbol portfolios and parallel walk-forward optimisation run their outer symbol/window/combo loops in Rust.
 - **Rust-only engine:** bar, tick/L2, options, indicators, rules, metrics, validation and IO share one C ABI library.
 - **Parity checks:** the pure-Python reference simulator, independent NumPy/Black-Scholes checks and golden Strategy snapshots gate core changes.
 - **Research API:** fluent Strategy builder, Result, SweepResult, walk-forward and multi-symbol portfolios.
@@ -74,7 +77,7 @@ The native Rust core runs the same semantics across bar, tick/L2 and options eng
 | **Validation** | <ul><li>Monte Carlo, Expected Max Sharpe, Deflated Sharpe and PBO/CSCV</li><li>Rust-backed metrics and technical indicator libraries</li></ul> |
 | **Data and IO** | <ul><li>Rust CSV, Parquet and Feather readers</li><li>CME-style trading-day inference from timestamps</li></ul> |
 | **Reporting** | <ul><li>Dependency-free HTML tearsheet with inline SVG</li><li>Optional matplotlib plots and parquet export</li></ul> |
-| **Tooling** | <ul><li>Standalone `kolibri_rs` CLI with `bench`, `run` and `sweep`</li><li>GitHub Actions CI for Linux, macOS and Windows</li></ul> |
+| **Tooling** | <ul><li>Standalone `kolibri_rs` CLI with `bench`, `run` and `sweep`</li><li>Rust-native parallel walk-forward &amp; multi-symbol portfolio loops</li><li>GitHub Actions CI for Linux, macOS and Windows</li></ul> |
 
 ---
 
@@ -370,10 +373,31 @@ bash rust/build.sh
 python benchmarks/bench_sweep.py 200 4
 python benchmarks/bench_tick_l2.py
 python benchmarks/bench_options.py
+python benchmarks/bench_kernels.py
 cargo run --release --manifest-path rust/Cargo.toml --bin kolibri_rs -- bench
 ```
 
 See [`docs/benchmarks.md`](docs/benchmarks.md) for the full matrix and benchmark notes. Historical comparison figures from older revisions (for example vectorbt's `Portfolio.from_order_func` at ~720 ms per million bars per config) were measured on different workloads and are not re-run here.
+
+Kernel/IO improvements (same Debian machine, 0.13.1 → current dev build; synthetic timing data):
+
+| workload | before | after | speedup / delta |
+| --- | ---: | ---: | ---: |
+| rules: 4M bars `(dev > thr) & (d > 0)` bitset | 77.1 ms | 7.1 ms | **~10.8× faster** |
+| metrics: 4M daily returns | 11.2 ms | 8.3 ms | ~1.35× faster |
+| indicators: 2M `diff(x, 1)` | 8.1 ms | 4.5 ms | ~1.8× faster |
+| tick: 1M `microprice` | 3.54 ms | 3.28 ms | ~1.08× faster |
+| CSV 1M×6 load (streaming + zero-copy): peak RSS / time | 235 MB / 0.81 s | 78 MB / 0.74 s | **−67% RSS** |
+| Parquet 1M×6 load (streaming + zero-copy): peak RSS / time | 176 MB / 0.14 s | 84 MB / 0.06 s | **−52% RSS, ~2.4× faster** |
+| walk-forward 500k bars, 20 combos, 7 windows, 4 workers | 0.49 s (Python outer loop) | 0.31 s (Rust outer loop) | ~1.6× faster |
+
+Reproduce kernel timings:
+
+```bash
+python benchmarks/bench_kernels.py
+```
+
+The multi-symbol/walk-forward native paths are parity-tested against the Python orchestration loop in `tests/test_perf_kernels.py`.
 
 ---
 
@@ -394,6 +418,7 @@ kolibribt/
 │   ├── rules.py              Rust rule DSL compiler
 │   ├── metrics.py            Rust metrics dispatch
 │   ├── validation.py         Rust validation dispatch
+│   └── _rust.py              ctypes ABI: kernels, zero-copy IO handles, walk-forward/multi
 │   ├── tick.py               tick/L2 orderflow features and simulators
 │   ├── options.py            Black-Scholes, greeks, IV and multi-leg options
 │   ├── io.py                 Rust CSV/Parquet/Feather readers
@@ -433,7 +458,7 @@ The suite contains 46 pytest tests covering API, parity/reference checks, rules,
 - [x] Black-Scholes price/greeks/implied vol + multi-leg options backtester
 - [x] Rust CSV/Parquet/Feather IO and binary table transport
 - [x] HTML tearsheet (SVG), optional matplotlib plotting
-- [x] 47 pytest tests + Rust unit tests; GitHub Actions CI and release workflow
+- [x] 53 pytest tests + Rust unit tests; GitHub Actions CI and release workflow
 - [x] 0.13.1 wheel/sdist build, clean-venv wheel smoke tests, mkdocs docs site
 - [x] PyPI 0.13.1 publication and GitHub Release assets
 - [x] version-sync test across package, Rust crate, lockfile and changelog

@@ -530,7 +530,14 @@ fn eval_expr(e: &Expr, env: &Eval) -> Result<Val, String> {
         Expr::Unary(op, a) => {
             let v = eval_expr(a, env)?;
             match op.as_str() {
-                "-" => Ok(v.map1(env.n, |x| -x)),
+                "-" => match v {
+                    Val::Scalar(x) => Ok(Val::Scalar(-x)),
+                    Val::Arr(x) => {
+                        let mut out = vec![0.0f64; x.len()];
+                        crate::simd::arith_arr_scalar(&x, -1.0, 2, false, &mut out);
+                        Ok(Val::Arr(out))
+                    }
+                },
                 "~" | "not" => {
                     let t = v.truthy_arr(env.n);
                     match v {
@@ -546,10 +553,10 @@ fn eval_expr(e: &Expr, env: &Eval) -> Result<Val, String> {
             let vb = eval_expr(b, env)?;
             match op.as_str() {
                 "&" | "|" | "^" | "and" | "or" => Ok(logical_op(&va, &vb, env.n, op)),
-                "+" => Ok(map2(&va, &vb, env.n, |x, y| x + y)),
-                "-" => Ok(map2(&va, &vb, env.n, |x, y| x - y)),
-                "*" => Ok(map2(&va, &vb, env.n, |x, y| x * y)),
-                "/" => Ok(map2(&va, &vb, env.n, |x, y| x / y)),
+                "+" => Ok(binary_arith(&va, &vb, env.n, 0)),
+                "-" => Ok(binary_arith(&va, &vb, env.n, 1)),
+                "*" => Ok(binary_arith(&va, &vb, env.n, 2)),
+                "/" => Ok(binary_arith(&va, &vb, env.n, 3)),
                 "%" => Ok(map2(&va, &vb, env.n, |x, y| if y == 0.0 || x.is_nan() || y.is_nan() { f64::NAN } else { x - y * (x / y).floor() })),
                 "**" => Ok(map2(&va, &vb, env.n, |x, y| x.powf(y))),
                 _ => Err(format!("unsupported operator: {op}")),
@@ -591,6 +598,245 @@ fn eval_expr(e: &Expr, env: &Eval) -> Result<Val, String> {
             let mut args = Vec::with_capacity(arg_exprs.len());
             for ae in arg_exprs { args.push(eval_expr(ae, env)?); }
             eval_call(name, &args, env.n)
+        }
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// Fast bitset evaluation for boolean rule trees (AVX2 comparisons + bit ops)
+// ---------------------------------------------------------------------------
+#[inline]
+fn words_for(n: usize) -> usize { (n + 63) / 64 }
+
+#[inline]
+fn last_word_mask(n: usize) -> u64 {
+    let rem = n & 63;
+    if rem == 0 { u64::MAX } else { (1u64 << rem) - 1 }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn cmp_col_scalar_avx2(col: &[f64], scalar: f64, op: u8, words: &mut [u64]) {
+    use std::arch::x86_64::*;
+    let n = col.len();
+    for w in words.iter_mut() { *w = 0; }
+    let vs = _mm256_set1_pd(scalar);
+    macro_rules! run {
+        ($imm:ident) => {{
+            let mut i = 0usize;
+            while i + 4 <= n {
+                let v = _mm256_loadu_pd(col.as_ptr().add(i));
+                let m = _mm256_movemask_pd(_mm256_cmp_pd::<$imm>(v, vs)) as u64;
+                words[i >> 6] |= m << (i & 63);
+                i += 4;
+            }
+            while i < n {
+                let v = col[i];
+                let cond = match op {
+                    0 => v > scalar,
+                    1 => v >= scalar,
+                    2 => v < scalar,
+                    3 => v <= scalar,
+                    4 => v == scalar,
+                    _ => v != scalar,
+                };
+                if cond { words[i >> 6] |= 1u64 << (i & 63); }
+                i += 1;
+            }
+        }};
+    }
+    match op {
+        0 => run!(_CMP_GT_OQ),
+        1 => run!(_CMP_GE_OQ),
+        2 => run!(_CMP_LT_OQ),
+        3 => run!(_CMP_LE_OQ),
+        4 => run!(_CMP_EQ_OQ),
+        _ => run!(_CMP_NEQ_UQ),
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn cmp_col_col_avx2(a: &[f64], b: &[f64], op: u8, words: &mut [u64]) {
+    use std::arch::x86_64::*;
+    let n = a.len().min(b.len());
+    for w in words.iter_mut() { *w = 0; }
+    macro_rules! run {
+        ($imm:ident) => {{
+            let mut i = 0usize;
+            while i + 4 <= n {
+                let va = _mm256_loadu_pd(a.as_ptr().add(i));
+                let vb = _mm256_loadu_pd(b.as_ptr().add(i));
+                let m = _mm256_movemask_pd(_mm256_cmp_pd::<$imm>(va, vb)) as u64;
+                words[i >> 6] |= m << (i & 63);
+                i += 4;
+            }
+            while i < n {
+                let x = a[i]; let y = b[i];
+                let cond = match op {
+                    0 => x > y, 1 => x >= y, 2 => x < y, 3 => x <= y, 4 => x == y, _ => x != y,
+                };
+                if cond { words[i >> 6] |= 1u64 << (i & 63); }
+                i += 1;
+            }
+        }};
+    }
+    match op {
+        0 => run!(_CMP_GT_OQ),
+        1 => run!(_CMP_GE_OQ),
+        2 => run!(_CMP_LT_OQ),
+        3 => run!(_CMP_LE_OQ),
+        4 => run!(_CMP_EQ_OQ),
+        _ => run!(_CMP_NEQ_UQ),
+    }
+}
+
+fn cmp_scalar(col: &[f64], scalar: f64, op: u8, words: &mut [u64]) {
+    #[cfg(target_arch = "x86_64")]
+    if crate::simd::avx2_available() {
+        unsafe { cmp_col_scalar_avx2(col, scalar, op, words); }
+        return;
+    }
+    for w in words.iter_mut() { *w = 0; }
+    for (i, &v) in col.iter().enumerate() {
+        let cond = match op {
+            0 => v > scalar, 1 => v >= scalar, 2 => v < scalar,
+            3 => v <= scalar, 4 => v == scalar, _ => v != scalar,
+        };
+        if cond { words[i >> 6] |= 1u64 << (i & 63); }
+    }
+}
+
+fn cmp_two(a: &[f64], b: &[f64], op: u8, words: &mut [u64]) {
+    #[cfg(target_arch = "x86_64")]
+    if crate::simd::avx2_available() {
+        unsafe { cmp_col_col_avx2(a, b, op, words); }
+        return;
+    }
+    for w in words.iter_mut() { *w = 0; }
+    let n = a.len().min(b.len());
+    for i in 0..n {
+        let (x, y) = (a[i], b[i]);
+        let cond = match op {
+            0 => x > y, 1 => x >= y, 2 => x < y,
+            3 => x <= y, 4 => x == y, _ => x != y,
+        };
+        if cond { words[i >> 6] |= 1u64 << (i & 63); }
+    }
+}
+
+fn cmp_code(op: &str) -> Option<u8> {
+    Some(match op {
+        ">" => 0, ">=" => 1, "<" => 2, "<=" => 3, "==" => 4, "!=" => 5,
+        _ => return None,
+    })
+}
+
+fn flip_cmp(op: &str) -> &'static str {
+    match op {
+        ">" => "<", ">=" => "<=", "<" => ">", "<=" => ">=",
+        "==" => "==", "!=" => "!=", _ => "",
+    }
+}
+
+fn scalar_expr(e: &Expr, env: &Eval) -> Option<f64> {
+    match e {
+        Expr::Num(v) => Some(*v),
+        Expr::Param(i) => Some(env.params[*i]),
+        Expr::Unary(op, a) if op == "-" => scalar_expr(a, env).map(|v| -v),
+        Expr::Unary(op, a) if op == "+" => scalar_expr(a, env),
+        _ => None,
+    }
+}
+
+fn compare_bits(expr: &Expr, env: &Eval) -> Result<Option<Vec<u64>>, String> {
+    let Expr::Compare(op, a, b) = expr else { return Ok(None); };
+    let Some(code) = cmp_code(op) else { return Ok(None); };
+    let nw = words_for(env.n);
+    let mut words = vec![0u64; nw];
+    match (a.as_ref(), b.as_ref()) {
+        (Expr::Col(ci), Expr::Col(cj)) => {
+            let x = env.cols[*ci];
+            let y = env.cols[*cj];
+            if x.len() != env.n || y.len() != env.n { return Ok(None); }
+            cmp_two(x, y, code, &mut words);
+            Ok(Some(words))
+        }
+        (Expr::Col(ci), other) => {
+            let Some(scalar) = scalar_expr(other, env) else { return Ok(None); };
+            let x = env.cols[*ci];
+            if x.len() != env.n { return Ok(None); }
+            cmp_scalar(x, scalar, code, &mut words);
+            Ok(Some(words))
+        }
+        (other, Expr::Col(ci)) => {
+            let Some(scalar) = scalar_expr(other, env) else { return Ok(None); };
+            let x = env.cols[*ci];
+            if x.len() != env.n { return Ok(None); }
+            let flipped = flip_cmp(op);
+            let Some(fcode) = cmp_code(flipped) else { return Ok(None); };
+            cmp_scalar(x, scalar, fcode, &mut words);
+            Ok(Some(words))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn compile_bits(e: &Expr, env: &Eval) -> Result<Option<Vec<u64>>, String> {
+    match e {
+        Expr::Compare(..) => compare_bits(e, env),
+        Expr::Unary(op, a) if op == "not" || op == "~" => {
+            let Some(mut words) = compile_bits(a, env)? else { return Ok(None); };
+            for w in words.iter_mut() { *w = !*w; }
+            if let Some(last) = words.last_mut() {
+                *last &= last_word_mask(env.n);
+            }
+            Ok(Some(words))
+        }
+        Expr::Binary(op, a, b) if matches!(op.as_str(), "&" | "|" | "^" | "and" | "or") => {
+            let Some(wa) = compile_bits(a, env)? else { return Ok(None); };
+            let Some(wb) = compile_bits(b, env)? else { return Ok(None); };
+            let mut out = vec![0u64; words_for(env.n)];
+            for i in 0..out.len() {
+                out[i] = match op.as_str() {
+                    "&" | "and" => wa[i] & wb[i],
+                    "|" | "or" => wa[i] | wb[i],
+                    _ => wa[i] ^ wb[i],
+                };
+            }
+            if let Some(last) = out.last_mut() {
+                *last &= last_word_mask(env.n);
+            }
+            Ok(Some(out))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn binary_arith(a: &Val, b: &Val, n: usize, op: u8) -> Val {
+    match (a, b) {
+        (Val::Scalar(x), Val::Scalar(y)) => {
+            let r = match op {
+                0 => x + y, 1 => x - y, 2 => x * y, _ => x / y,
+            };
+            Val::Scalar(r)
+        }
+        (Val::Arr(x), Val::Scalar(y)) => {
+            let mut out = vec![0.0f64; x.len()];
+            crate::simd::arith_arr_scalar(x, *y, op, false, &mut out);
+            Val::Arr(out)
+        }
+        (Val::Scalar(x), Val::Arr(y)) => {
+            let mut out = vec![0.0f64; y.len()];
+            crate::simd::arith_arr_scalar(y, *x, op, true, &mut out);
+            Val::Arr(out)
+        }
+        (Val::Arr(x), Val::Arr(y)) => {
+            let m = x.len().min(y.len()).min(n);
+            let mut out = vec![0.0f64; m];
+            crate::simd::arith_arr_arr(&x[..m], &y[..m], op, &mut out);
+            Val::Arr(out)
         }
     }
 }
@@ -640,6 +886,27 @@ fn parse_cached(expr: &str, columns: &[String], params: &[String]) -> Result<Rc<
     Ok(compiled)
 }
 
+fn eval_compiled_bits(compiled: &CachedRule, col_data: &[&[f64]], param_vals: &[f64], n: usize) -> Result<Vec<u64>, String> {
+    let env = Eval { n, cols: col_data.to_vec(), params: param_vals };
+    if let Some(words) = compile_bits(&compiled.ast, &env)? {
+        return Ok(words);
+    }
+    let val = eval_expr(&compiled.ast, &env)?;
+    match val {
+        Val::Scalar(_) => Err("rule expression must produce a bar-aligned array".into()),
+        Val::Arr(a) => {
+            if a.len() != n { return Err("rule output length mismatch".into()); }
+            let mut words = vec![0u64; words_for(n)];
+            for (i, v) in a.iter().enumerate() {
+                if !v.is_nan() && *v != 0.0 {
+                    words[i >> 6] |= 1u64 << (i & 63);
+                }
+            }
+            Ok(words)
+        }
+    }
+}
+
 pub fn eval_rule_mask(
     expr: &str,
     columns: &[String],
@@ -649,15 +916,12 @@ pub fn eval_rule_mask(
     n: usize,
 ) -> Result<Vec<u8>, String> {
     let compiled = parse_cached(expr, columns, params)?;
-    let env = Eval { n, cols: col_data.to_vec(), params: param_vals };
-    let val = eval_expr(&compiled.ast, &env)?;
-    match val {
-        Val::Scalar(_) => Err("rule expression must produce a bar-aligned array".into()),
-        Val::Arr(a) => {
-            if a.len() != n { return Err("rule output length mismatch".into()); }
-            Ok(a.into_iter().map(|v| if v.is_nan() { 0 } else { (v != 0.0) as u8 }).collect())
-        }
+    let words = eval_compiled_bits(&compiled, col_data, param_vals, n)?;
+    let mut mask = vec![0u8; n];
+    for (i, m) in mask.iter_mut().enumerate() {
+        if (words[i >> 6] >> (i & 63)) & 1 != 0 { *m = 1; }
     }
+    Ok(mask)
 }
 
 pub fn eval_rule_bits(
@@ -669,21 +933,7 @@ pub fn eval_rule_bits(
     n: usize,
 ) -> Result<Vec<u64>, String> {
     let compiled = parse_cached(expr, columns, params)?;
-    let env = Eval { n, cols: col_data.to_vec(), params: param_vals };
-    let val = eval_expr(&compiled.ast, &env)?;
-    match val {
-        Val::Scalar(_) => Err("rule expression must produce a bar-aligned array".into()),
-        Val::Arr(a) => {
-            if a.len() != n { return Err("rule output length mismatch".into()); }
-            let mut words = vec![0u64; (n + 63) / 64];
-            for (i, v) in a.iter().enumerate() {
-                if !v.is_nan() && *v != 0.0 {
-                    words[i >> 6] |= 1u64 << (i & 63);
-                }
-            }
-            Ok(words)
-        }
-    }
+    eval_compiled_bits(&compiled, col_data, param_vals, n)
 }
 
 unsafe fn cstr(p: *const c_char) -> Result<String, String> {
@@ -767,34 +1017,21 @@ pub unsafe extern "C" fn kbt_rule_eval(
         Ok(c) => c,
         Err(e) => { set_err(err, err_cap, &e); return 1; }
     };
-    let env = Eval { n, cols: col_arrays, params: &params };
-    let val = match eval_expr(&compiled.ast, &env) {
-        Ok(v) => v,
+    let words = match eval_compiled_bits(&compiled, &col_arrays, &params, n) {
+        Ok(w) => w,
         Err(e) => { set_err(err, err_cap, &e); return 1; }
     };
-    let arr = match val {
-        Val::Scalar(_) => { set_err(err, err_cap, "rule expression must produce a bar-aligned array"); return 1; }
-        Val::Arr(a) => a,
-    };
-    if arr.len() != n {
-        set_err(err, err_cap, "rule output length mismatch");
-        return 1;
-    }
     if !out_mask.is_null() {
         let m = std::slice::from_raw_parts_mut(out_mask, n);
         for i in 0..n {
-            let v = arr[i];
-            m[i] = if v.is_nan() { 0 } else { (v != 0.0) as u8 };
+            m[i] = ((words[i >> 6] >> (i & 63)) & 1) as u8;
         }
     }
     if !out_bits.is_null() {
-        let words = std::slice::from_raw_parts_mut(out_bits, n_words);
-        for w in words.iter_mut() { *w = 0; }
-        for i in 0..n {
-            let v = arr[i];
-            let b = if v.is_nan() { false } else { v != 0.0 };
-            if b { words[i >> 6] |= 1u64 << (i & 63); }
-        }
+        let dst = std::slice::from_raw_parts_mut(out_bits, n_words);
+        let k = dst.len().min(words.len());
+        dst[..k].copy_from_slice(&words[..k]);
+        for w in dst[k..].iter_mut() { *w = 0; }
     }
     0
 }

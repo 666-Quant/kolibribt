@@ -210,6 +210,24 @@ def _configure(lib: ctypes.CDLL) -> None:
             getattr(lib, _name).restype = None
 
 
+    if hasattr(lib, "kbt_io_open"):
+        lib.kbt_io_open.argtypes = [ctypes.c_char_p, ctypes.c_int]
+        lib.kbt_io_open.restype = vp
+        lib.kbt_io_table_ncols.argtypes = [vp]
+        lib.kbt_io_table_ncols.restype = sz
+        lib.kbt_io_col_name_ptr.argtypes = [vp, sz]
+        lib.kbt_io_col_name_ptr.restype = vp
+        lib.kbt_io_col_name_len.argtypes = [vp, sz]
+        lib.kbt_io_col_name_len.restype = sz
+        lib.kbt_io_col_type.argtypes = [vp, sz]
+        lib.kbt_io_col_type.restype = ctypes.c_int32
+        lib.kbt_io_col_len.argtypes = [vp, sz]
+        lib.kbt_io_col_len.restype = sz
+        lib.kbt_io_col_ptr.argtypes = [vp, sz]
+        lib.kbt_io_col_ptr.restype = vp
+        lib.kbt_io_table_free.argtypes = [vp]
+        lib.kbt_io_table_free.restype = None
+
 def io_parquet_available() -> bool:
     lib = load_library()
     return lib is not None and hasattr(lib, "kbt_io_parquet_to_bin")
@@ -262,6 +280,7 @@ def strategy_available() -> bool:
     return lib is not None and hasattr(lib, "kbt_strategy_run")
 
 
+
 def _configure_strategy(lib: ctypes.CDLL) -> None:
     if not hasattr(lib, "kbt_strategy_run"):
         return
@@ -275,6 +294,31 @@ def _configure_strategy(lib: ctypes.CDLL) -> None:
     lib.kbt_free_f64.argtypes = [vp, sz]; lib.kbt_free_f64.restype = None
     lib.kbt_free_i64.argtypes = [vp, sz]; lib.kbt_free_i64.restype = None
     lib.kbt_free_i32.argtypes = [vp, sz]; lib.kbt_free_i32.restype = None
+    i32 = ctypes.c_int32
+    if hasattr(lib, "kbt_multi_run"):
+        lib.kbt_multi_run.argtypes = (
+            [sz, vp, vp, vp, vp, vp, vp]
+            + [vp, sz] * 4
+            + [sz, vp, vp, vp]
+            + [f64, f64, i64, i32, f64, i32, i64, f64]
+            + [vp] * 8
+            + [i32]
+            + [vp] * 9
+            + [vp, vp, vp, vp, vp, vp, sz]
+        )
+        lib.kbt_multi_run.restype = ctypes.c_int
+    if hasattr(lib, "kbt_walk_forward_run"):
+        lib.kbt_walk_forward_run.argtypes = (
+            [sz, sz, vp, vp, vp, sz, sz]
+            + [vp, vp, vp, vp]
+            + [sz, sz, vp, vp]
+            + [vp, sz] * 4
+            + [f64, f64, i64, i32, f64, i32, i64, f64]
+            + [vp] * 16
+            + [i32, sz]
+            + [vp, vp, vp, vp, vp, vp, vp, vp, sz]
+        )
+        lib.kbt_walk_forward_run.restype = ctypes.c_int
 
 
 def _take_f64(ptr, n):
@@ -361,12 +405,17 @@ def strategy_run(
     k = int(nt.value); c = int(cap.value)
     day_eq = _take_f64(outs[0], nd)
     pnls = _take_f64(outs[1], c)[:k].copy()
-    ei = _take_i64(outs[2], c)[:k].copy()
-    xi = _take_i64(outs[3], c)[:k].copy()
-    ep = _take_f64(outs[4], c)[:k].copy()
-    xp = _take_f64(outs[5], c)[:k].copy()
-    side = _take_i32(outs[6], c)[:k].copy().astype(np.int8)
-    reason = _take_i32(outs[7], c)[:k].copy().astype(np.int8)
+    if record_trades:
+        ei = _take_i64(outs[2], c)[:k].copy()
+        xi = _take_i64(outs[3], c)[:k].copy()
+        ep = _take_f64(outs[4], c)[:k].copy()
+        xp = _take_f64(outs[5], c)[:k].copy()
+        side = _take_i32(outs[6], c)[:k].copy().astype(np.int8)
+        reason = _take_i32(outs[7], c)[:k].copy().astype(np.int8)
+    else:
+        ei = np.empty(0, dtype=np.int64); xi = np.empty(0, dtype=np.int64)
+        ep = np.empty(0, dtype=np.float64); xp = np.empty(0, dtype=np.float64)
+        side = np.empty(0, dtype=np.int8); reason = np.empty(0, dtype=np.int8)
     lib.kbt_free_f64(outs[0], nd); lib.kbt_free_f64(outs[1], c)
     lib.kbt_free_i64(outs[2], c); lib.kbt_free_i64(outs[3], c)
     lib.kbt_free_f64(outs[4], c); lib.kbt_free_f64(outs[5], c)
@@ -376,6 +425,195 @@ def strategy_run(
         "entry_price": ep, "exit_price": xp, "side": side, "reason": reason,
         "n_trades": k, "max_drawdown_pct": float(dd.value),
         "max_drawdown_duration_bars": int(dur.value),
+    }
+
+
+def strategy_run_multi(
+    frames, rule_strings, param_names, param_values, weights,
+    contracts, init_cash, max_bars, sizing_mode, size_value,
+    entry_order_type, entry_ttl, partial_frac,
+    sl_sym, tp_sym, fee_sym, slip_sym, trail_sym, be_sym, off_sym, tp2_sym,
+    record_trades,
+):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_multi_run"):
+        raise RuntimeError("Rust multi-symbol runner unavailable")
+    _configure_strategy(lib)
+    S = len(frames)
+    flat_names: list[bytes] = []
+    flat_ptrs: list[int] = []
+    keep: list[np.ndarray] = []
+    sym_n = []
+    sym_ncols = []
+    de_ptrs = []
+    de_lens = []
+    for fr in frames:
+        arrays = []
+        for name in fr["names"]:
+            src = fr["frame"][name] if name in fr["frame"] else fr["columns"][name]
+            arr = np.ascontiguousarray(np.asarray(src, dtype=np.float64).reshape(-1))
+            keep.append(arr)
+            arrays.append(arr)
+        if arrays and any(a.shape[0] != arrays[0].shape[0] for a in arrays):
+            raise ValueError("columns must have the same length")
+        sym_n.append(int(arrays[0].shape[0]) if arrays else 0)
+        sym_ncols.append(len(fr["names"]))
+        for name, arr in zip(fr["names"], arrays):
+            flat_names.append(str(name).encode())
+            flat_ptrs.append(int(arr.ctypes.data))
+        de = np.ascontiguousarray(np.asarray(fr["day_end"], dtype=np.int64).reshape(-1))
+        keep.append(de)
+        de_ptrs.append(int(de.ctypes.data))
+        de_lens.append(int(de.shape[0]))
+    c_n = ctypes.c_size_t
+    names_arr = (ctypes.c_char_p * len(flat_names))(*flat_names) if flat_names else None
+    ptrs_arr = (ctypes.c_void_p * len(flat_ptrs))(*flat_ptrs) if flat_ptrs else None
+    de_ptr_arr = (ctypes.c_void_p * S)(*de_ptrs)
+    p_names = [str(x) for x in param_names]
+    p_name_arr = (ctypes.c_char_p * len(p_names))(*[nm.encode() for nm in p_names]) if p_names else None
+    p_vals = np.ascontiguousarray(np.asarray(param_values, dtype=np.float64)) if len(param_values) else np.zeros(0)
+    w_arr = np.ascontiguousarray(np.asarray(weights, dtype=np.float64))
+    rules_enc = [str(x or "").encode("utf-8") for x in rule_strings]
+    sym_arrays = []
+    for arr_like in (sl_sym, tp_sym, fee_sym, slip_sym, trail_sym, be_sym, off_sym, tp2_sym):
+        a = np.ascontiguousarray(np.asarray(arr_like, dtype=np.float64))
+        keep.append(a)
+        sym_arrays.append(a)
+    outs = [ctypes.c_void_p() for _ in range(9)]
+    nt = ctypes.c_int64(0); dd = ctypes.c_double(0.0); dur = ctypes.c_int64(0)
+    cap = ctypes.c_size_t(0); nd = ctypes.c_size_t(0)
+    err = ctypes.create_string_buffer(2048)
+    rc = lib.kbt_multi_run(
+        S, (c_n * S)(*sym_n), (c_n * S)(*sym_ncols),
+        ctypes.cast(names_arr, ctypes.c_void_p) if names_arr is not None else 0,
+        ctypes.cast(ptrs_arr, ctypes.c_void_p) if ptrs_arr is not None else 0,
+        ctypes.cast(de_ptr_arr, ctypes.c_void_p), (c_n * S)(*de_lens),
+        rules_enc[0], len(rules_enc[0]), rules_enc[1], len(rules_enc[1]),
+        rules_enc[2], len(rules_enc[2]), rules_enc[3], len(rules_enc[3]),
+        len(p_names), ctypes.cast(p_name_arr, ctypes.c_void_p) if p_name_arr is not None else 0,
+        int(p_vals.ctypes.data) if len(p_vals) else 0, int(w_arr.ctypes.data),
+        float(contracts), float(init_cash), int(max_bars), int(sizing_mode), float(size_value),
+        int(entry_order_type), int(entry_ttl), float(partial_frac),
+        *[int(a.ctypes.data) for a in sym_arrays],
+        1 if record_trades else 0,
+        *[ctypes.byref(x) for x in outs],
+        ctypes.byref(nt), ctypes.byref(dd), ctypes.byref(dur), ctypes.byref(cap), ctypes.byref(nd),
+        err, len(err),
+    )
+    if rc != 0:
+        raise ValueError(err.value.decode("utf-8", "replace") or "multi-symbol run error")
+    k = int(nt.value); c = int(cap.value); ndv = int(nd.value)
+    if record_trades:
+        trades_out = {
+            "entry_idx": _take_i64(outs[2], k)[:k].copy(),
+            "exit_idx": _take_i64(outs[3], k)[:k].copy(),
+            "entry_price": _take_f64(outs[4], k)[:k].copy(),
+            "exit_price": _take_f64(outs[5], k)[:k].copy(),
+            "side": _take_i32(outs[6], k)[:k].copy().astype(np.int8),
+            "reason": _take_i32(outs[7], k)[:k].copy().astype(np.int8),
+        }
+    else:
+        trades_out = {
+            "entry_idx": np.empty(0, dtype=np.int64), "exit_idx": np.empty(0, dtype=np.int64),
+            "entry_price": np.empty(0, dtype=np.float64), "exit_price": np.empty(0, dtype=np.float64),
+            "side": np.empty(0, dtype=np.int8), "reason": np.empty(0, dtype=np.int8),
+        }
+    out = {
+        "day_eq": _take_f64(outs[0], ndv),
+        "pnls": _take_f64(outs[1], k)[:k].copy(),
+        **trades_out,
+        "sym_nt": _take_i64(outs[8], S),
+        "n_trades": k,
+        "max_drawdown_pct": float(dd.value),
+        "max_drawdown_duration_bars": int(dur.value),
+    }
+    lib.kbt_free_f64(outs[0], ndv)
+    lib.kbt_free_f64(outs[1], k); lib.kbt_free_i64(outs[2], k); lib.kbt_free_i64(outs[3], k)
+    lib.kbt_free_f64(outs[4], k); lib.kbt_free_f64(outs[5], k)
+    lib.kbt_free_i32(outs[6], k); lib.kbt_free_i32(outs[7], k)
+    lib.kbt_free_i64(outs[8], S)
+    return out
+
+
+def walk_forward_run(
+    frame, columns, rule_strings, day_end,
+    train_starts, train_lens, test_starts, test_lens,
+    param_names, param_values,
+    contracts, init_cash, max_bars, sizing_mode, size_value,
+    entry_order_type, entry_ttl, partial_frac,
+    sl_c, sl_s, tp_c, tp_s, fee_c, fee_s, slip_c, slip_s,
+    trail_c, trail_s, be_c, be_s, off_c, off_s, tp2_c, tp2_s,
+    objective_code, workers,
+):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_walk_forward_run"):
+        raise RuntimeError("Rust walk-forward runner unavailable")
+    _configure_strategy(lib)
+    base = ["open", "high", "low", "close"]
+    names = base + [k for k in columns if k not in base]
+    arrays = []
+    for name in names:
+        a = frame[name] if name in frame else columns[name]
+        arrays.append(np.ascontiguousarray(np.asarray(a, dtype=np.float64).reshape(-1)))
+    n = int(arrays[0].shape[0])
+    if any(a.shape[0] != n for a in arrays):
+        raise ValueError("columns must have the same length")
+    ptrs = (ctypes.c_void_p * len(arrays))(*[int(a.ctypes.data) for a in arrays])
+    c_names = (ctypes.c_char_p * len(names))(*[str(nm).encode() for nm in names])
+    de = np.ascontiguousarray(np.asarray(day_end, dtype=np.int64).reshape(-1))
+    tr_s = np.ascontiguousarray(np.asarray(train_starts, dtype=np.int64).reshape(-1))
+    tr_l = np.ascontiguousarray(np.asarray(train_lens, dtype=np.int64).reshape(-1))
+    te_s = np.ascontiguousarray(np.asarray(test_starts, dtype=np.int64).reshape(-1))
+    te_l = np.ascontiguousarray(np.asarray(test_lens, dtype=np.int64).reshape(-1))
+    nw = int(tr_s.shape[0])
+    p_names = [str(x) for x in param_names]
+    p_name_arr = (ctypes.c_char_p * len(p_names))(*[nm.encode() for nm in p_names]) if p_names else None
+    pv = np.ascontiguousarray(np.asarray(param_values, dtype=np.float64))
+    m = int(pv.shape[0]) if pv.ndim == 2 else 1
+    p_vals = pv.reshape(m, -1)
+    rules_enc = [str(x or "").encode("utf-8") for x in rule_strings]
+    frac_arrays = [np.ascontiguousarray(np.asarray(a, dtype=np.float64)) for a in (
+        sl_c, sl_s, tp_c, tp_s, fee_c, fee_s, slip_c, slip_s,
+        trail_c, trail_s, be_c, be_s, off_c, off_s, tp2_c, tp2_s,
+    )]
+    outs = [ctypes.c_void_p() for _ in range(7)]
+    out_sel = np.empty(nw, dtype=np.int64)
+    out_train = np.empty(nw, dtype=np.float64)
+    out_ret = np.empty(nw, dtype=np.float64)
+    out_sharpe = np.empty(nw, dtype=np.float64)
+    out_trades = np.empty(nw, dtype=np.int64)
+    out_comb_len = ctypes.c_size_t(0)
+    err = ctypes.create_string_buffer(2048)
+    rc = lib.kbt_walk_forward_run(
+        n, len(arrays), ctypes.cast(c_names, ctypes.c_void_p), ctypes.cast(ptrs, ctypes.c_void_p),
+        de.ctypes.data, de.shape[0], nw,
+        tr_s.ctypes.data, tr_l.ctypes.data, te_s.ctypes.data, te_l.ctypes.data,
+        m, len(p_names), ctypes.cast(p_name_arr, ctypes.c_void_p) if p_name_arr is not None else 0,
+        int(p_vals.ctypes.data) if p_vals.size else 0,
+        rules_enc[0], len(rules_enc[0]), rules_enc[1], len(rules_enc[1]),
+        rules_enc[2], len(rules_enc[2]), rules_enc[3], len(rules_enc[3]),
+        float(contracts), float(init_cash), int(max_bars), int(sizing_mode), float(size_value),
+        int(entry_order_type), int(entry_ttl), float(partial_frac),
+        *[int(a.ctypes.data) for a in frac_arrays],
+        int(objective_code), int(workers),
+        out_sel.ctypes.data, out_train.ctypes.data, out_ret.ctypes.data,
+        out_sharpe.ctypes.data, out_trades.ctypes.data,
+        ctypes.byref(outs[0]), ctypes.byref(out_comb_len),
+        err, len(err),
+    )
+    if rc != 0:
+        raise ValueError(err.value.decode("utf-8", "replace") or "walk-forward run error")
+    clen = int(out_comb_len.value)
+    combined = _take_f64(outs[0], clen) if clen > 0 else np.empty(0, dtype=np.float64)
+    if clen > 0:
+        lib.kbt_free_f64(outs[0], clen)
+    return {
+        "selected": out_sel,
+        "train_objective": out_train,
+        "test_return_pct": out_ret,
+        "test_sharpe": out_sharpe,
+        "test_trades": out_trades,
+        "combined_equity": combined,
     }
 
 
@@ -670,6 +908,7 @@ def rule_eval(expr, col_arrays, col_names, param_values, param_names, n, *, bits
     if rc != 0:
         raise ValueError(err.value.decode("utf-8", "replace") or "rule error")
     return out if bits else out.astype(np.bool_)
+
 
 
 def available() -> bool:
@@ -1430,11 +1669,85 @@ def io_bin_available() -> bool:
 _FMT_FN = {"csv": "kbt_io_csv_to_bin", "parquet": "kbt_io_parquet_to_bin",
            "pq": "kbt_io_parquet_to_bin", "feather": "kbt_io_feather_to_bin",
            "arrow": "kbt_io_feather_to_bin", "ipc": "kbt_io_feather_to_bin"}
+_FMT_CODE = {"csv": 0, "parquet": 1, "pq": 1, "feather": 2, "arrow": 2, "ipc": 2}
+
+
+class _CDouble(ctypes.c_double):
+    """ctypes element carrying the Rust table owner through ndarray.base."""
+
+
+class _CInt64(ctypes.c_int64):
+    pass
+
+
+def _owned_view(ptr: int, n: int, dtype: Any, owner: _IoOwner) -> np.ndarray:
+    if dtype == np.int64:
+        ct = (_CInt64 * n).from_address(ptr)
+    else:
+        ct = (_CDouble * n).from_address(ptr)
+    ct._owner = owner
+    return np.ndarray(shape=(n,), dtype=dtype, buffer=ct)
+
+
+class _IoOwner:
+    __slots__ = ("_lib", "_h", "_alive")
+
+    def __init__(self, lib: ctypes.CDLL, handle: int):
+        self._lib = lib
+        self._h = handle
+        self._alive = True
+
+    def __del__(self):
+        if not self._alive:
+            return
+        self._alive = False
+        try:
+            self._lib.kbt_io_table_free(self._h)
+        except Exception:  # pragma: no cover - interpreter shutdown
+            pass
+
+
+def _io_new_available(lib: ctypes.CDLL) -> bool:
+    return hasattr(lib, "kbt_io_open")
 
 
 def io_table_to_arrays(path: str, fmt: str):
-    import json
+    """Read CSV/Parquet/Feather into NumPy arrays.
+
+    Uses Rust-owned typed columns when available and returns zero-copy views
+    whose lifetime is tied to the Rust table handle. Falls back to the packed
+    binary transport when running against an older native library.
+    """
     lib = load_library()
+    if fmt in _FMT_CODE and lib is not None and _io_new_available(lib):
+        handle = lib.kbt_io_open(str(path).encode("utf-8"), _FMT_CODE[fmt])
+        if not handle:
+            raise ValueError(f"Rust binary {fmt} read failed")
+        owner = _IoOwner(lib, handle)
+        out: dict[str, Any] = {}
+        try:
+            ncols = int(lib.kbt_io_table_ncols(handle))
+            for ci in range(ncols):
+                np_ptr = lib.kbt_io_col_name_ptr(handle, ci)
+                np_len = int(lib.kbt_io_col_name_len(handle, ci))
+                name = ctypes.string_at(np_ptr, np_len).decode("utf-8")
+                ctype = int(lib.kbt_io_col_type(handle, ci))
+                n = int(lib.kbt_io_col_len(handle, ci))
+                ptr = int(lib.kbt_io_col_ptr(handle, ci) or 0)
+                if ctype == 1:
+                    if n == 0 or not ptr:
+                        out[name] = np.empty(0, dtype=np.int64)
+                        continue
+                    out[name] = _owned_view(ptr, n, np.int64, owner)
+                else:
+                    if n == 0 or not ptr:
+                        out[name] = np.empty(0, dtype=np.float64)
+                        continue
+                    out[name] = _owned_view(ptr, n, np.float64, owner)
+        except Exception:
+            raise
+        return out
+    import json
     fn_name = _FMT_FN.get(fmt)
     if lib is None or fn_name is None or not hasattr(lib, fn_name):
         raise RuntimeError(f"Rust binary {fmt} IO unavailable")

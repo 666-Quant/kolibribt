@@ -53,3 +53,119 @@ impl BinTable {
         out
     }
 }
+
+// ---------------------------------------------------------------------------
+// Zero-copy typed table handle (Rust-owned column buffers)
+// ---------------------------------------------------------------------------
+use std::ffi::CStr;
+use std::os::raw::c_char;
+
+pub enum ColData {
+    F64(Vec<f64>),
+    I64(Vec<i64>),
+}
+
+pub struct IoTable {
+    pub cols: Vec<(String, ColData)>,
+}
+
+impl IoTable {
+    pub fn new() -> Self { Self { cols: Vec::new() } }
+    pub fn push_f64(&mut self, name: &str, vals: Vec<f64>) { self.cols.push((name.to_string(), ColData::F64(vals))); }
+    pub fn push_i64(&mut self, name: &str, vals: Vec<i64>) { self.cols.push((name.to_string(), ColData::I64(vals))); }
+}
+
+impl ColData {
+    pub fn len(&self) -> usize {
+        match self { ColData::F64(v) => v.len(), ColData::I64(v) => v.len() }
+    }
+    pub fn as_f64(&self) -> &[f64] {
+        match self { ColData::F64(v) => v, _ => &[] }
+    }
+    pub fn as_i64(&self) -> &[i64] {
+        match self { ColData::I64(v) => v, _ => &[] }
+    }
+}
+
+pub fn table_to_bin(tbl: &IoTable) -> Vec<u8> {
+    let mut bt = BinTable::new();
+    for (name, data) in &tbl.cols {
+        match data {
+            ColData::F64(v) => bt.add_f64(name, v),
+            ColData::I64(v) => bt.add_i64(name, v),
+        }
+    }
+    bt.finish()
+}
+
+unsafe fn cpath<'a>(p: *const c_char) -> Option<&'a str> {
+    if p.is_null() { return None; }
+    CStr::from_ptr(p).to_str().ok()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_io_open(path: *const c_char, fmt: i32) -> *mut IoTable {
+    let Some(p) = cpath(path) else { return std::ptr::null_mut(); };
+    let tbl = match fmt {
+        0 => crate::io_csv::read_csv_table(p),
+        1 => crate::io_parquet::read_parquet_table(p),
+        2 => crate::io_parquet::read_feather_table(p),
+        _ => Err("unsupported format".to_string()),
+    };
+    match tbl { Ok(t) => Box::into_raw(Box::new(t)), Err(_) => std::ptr::null_mut() }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_io_table_ncols(h: *const IoTable) -> usize {
+    if h.is_null() { return 0; }
+    let t = &*h;
+    t.cols.len()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_io_col_name_ptr(h: *const IoTable, i: usize) -> *const u8 {
+    if h.is_null() { return std::ptr::null(); }
+    let t = &*h;
+    if i >= t.cols.len() { return std::ptr::null(); }
+    t.cols[i].0.as_ptr()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_io_col_name_len(h: *const IoTable, i: usize) -> usize {
+    if h.is_null() { return 0; }
+    let t = &*h;
+    if i >= t.cols.len() { return 0; }
+    t.cols[i].0.len()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_io_col_type(h: *const IoTable, i: usize) -> i32 {
+    if h.is_null() { return -1; }
+    let t = &*h;
+    if i >= t.cols.len() { return -1; }
+    match t.cols[i].1 { ColData::F64(_) => 0, ColData::I64(_) => 1 }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_io_col_len(h: *const IoTable, i: usize) -> usize {
+    if h.is_null() { return 0; }
+    let t = &*h;
+    if i >= t.cols.len() { return 0; }
+    t.cols[i].1.len()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_io_col_ptr(h: *const IoTable, i: usize) -> *mut std::ffi::c_void {
+    if h.is_null() { return std::ptr::null_mut(); }
+    let t = &*h;
+    if i >= t.cols.len() { return std::ptr::null_mut(); }
+    match &t.cols[i].1 {
+        ColData::F64(v) => v.as_ptr() as *mut std::ffi::c_void,
+        ColData::I64(v) => v.as_ptr() as *mut std::ffi::c_void,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_io_table_free(h: *mut IoTable) {
+    if !h.is_null() { drop(Box::from_raw(h)); }
+}

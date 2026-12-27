@@ -13,6 +13,7 @@ pub mod io_csv;
 pub mod io_parquet;
 pub mod io_bin;
 pub mod strategy;
+pub mod simd;
 
 #[inline(always)]
 fn next_set_bit(bits: &[u64], n: usize, start: usize) -> usize {

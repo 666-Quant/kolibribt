@@ -21,16 +21,7 @@ fn parallel_chunks(out_len: usize, workers: usize) -> usize {
 pub fn microprice_core(bid: &[f64], ask: &[f64], bsz: &[f64], asz: &[f64], out: &mut [f64]) {
     let workers = par_workers(bid.len());
     if workers <= 1 {
-        for i in 0..bid.len() {
-            let bs = bsz[i];
-            let az = asz[i];
-            let denom = bs + az;
-            out[i] = if denom > 0.0 && denom.is_finite() {
-                (bid[i] * az + ask[i] * bs) / denom
-            } else {
-                0.5 * (bid[i] + ask[i])
-            };
-        }
+        crate::simd::microprice(bid, ask, bsz, asz, out);
         return;
     }
     let chunk = parallel_chunks(out.len(), workers);
@@ -38,17 +29,11 @@ pub fn microprice_core(bid: &[f64], ask: &[f64], bsz: &[f64], asz: &[f64], out: 
         for (ci, ochunk) in out.chunks_mut(chunk).enumerate() {
             let start = ci * chunk;
             scope.spawn(move || {
-                for j in 0..ochunk.len() {
-                    let i = start + j;
-                    let bs = bsz[i];
-                    let az = asz[i];
-                    let denom = bs + az;
-                    ochunk[j] = if denom > 0.0 && denom.is_finite() {
-                        (bid[i] * az + ask[i] * bs) / denom
-                    } else {
-                        0.5 * (bid[i] + ask[i])
-                    };
-                }
+                let len = ochunk.len();
+                crate::simd::microprice(
+                    &bid[start..start + len], &ask[start..start + len],
+                    &bsz[start..start + len], &asz[start..start + len], ochunk,
+                );
             });
         }
     });
@@ -57,14 +42,7 @@ pub fn microprice_core(bid: &[f64], ask: &[f64], bsz: &[f64], asz: &[f64], out: 
 pub fn imbalance_core(bs: &[f64], az: &[f64], out: &mut [f64]) {
     let workers = par_workers(bs.len());
     if workers <= 1 {
-        for i in 0..bs.len() {
-            let denom = bs[i] + az[i];
-            out[i] = if denom > 0.0 && denom.is_finite() {
-                (bs[i] - az[i]) / denom
-            } else {
-                0.0
-            };
-        }
+        crate::simd::imbalance(bs, az, out);
         return;
     }
     let chunk = parallel_chunks(out.len(), workers);
@@ -72,15 +50,8 @@ pub fn imbalance_core(bs: &[f64], az: &[f64], out: &mut [f64]) {
         for (ci, ochunk) in out.chunks_mut(chunk).enumerate() {
             let start = ci * chunk;
             scope.spawn(move || {
-                for j in 0..ochunk.len() {
-                    let i = start + j;
-                    let denom = bs[i] + az[i];
-                    ochunk[j] = if denom > 0.0 && denom.is_finite() {
-                        (bs[i] - az[i]) / denom
-                    } else {
-                        0.0
-                    };
-                }
+                let len = ochunk.len();
+                crate::simd::imbalance(&bs[start..start + len], &az[start..start + len], ochunk);
             });
         }
     });
@@ -229,9 +200,7 @@ pub fn spread_ticks_core(bid: &[f64], ask: &[f64], tick_size: f64, out: &mut [f6
     }
     let workers = par_workers(bid.len());
     if workers <= 1 {
-        for i in 0..bid.len() {
-            out[i] = (ask[i] - bid[i]) / tick_size;
-        }
+        crate::simd::spread_ticks(bid, ask, tick_size, out);
         return;
     }
     let chunk = parallel_chunks(out.len(), workers);
@@ -239,10 +208,8 @@ pub fn spread_ticks_core(bid: &[f64], ask: &[f64], tick_size: f64, out: &mut [f6
         for (ci, ochunk) in out.chunks_mut(chunk).enumerate() {
             let start = ci * chunk;
             scope.spawn(move || {
-                for j in 0..ochunk.len() {
-                    let i = start + j;
-                    ochunk[j] = (ask[i] - bid[i]) / tick_size;
-                }
+                let len = ochunk.len();
+                crate::simd::spread_ticks(&bid[start..start + len], &ask[start..start + len], tick_size, ochunk);
             });
         }
     });

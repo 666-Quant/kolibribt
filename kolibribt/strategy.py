@@ -877,6 +877,64 @@ class Strategy:
                 tp2 = float(ps["second_target_ticks"]) * ts * mult / med
         return otype, float(off), ttl, pfrac, float(tp2)
 
+    def _fraction_components(self, params: dict[str, Any]) -> tuple[float, ...]:
+        """Decompose strategy fractions into (constant, scale) pairs: value = c + s / med_close."""
+        mult = float(self.multiplier)
+
+        def frac_comp(spec: dict[str, Any], param_name: str) -> tuple[float, float]:
+            if not spec:
+                return (0.0, 0.0)
+            for key in ("fraction", "pct", "trigger"):
+                if spec.get(key) is not None:
+                    v = float(spec[key])
+                    return (v / 100.0 if key == "pct" else v, 0.0)
+            ticks = spec.get("ticks")
+            if ticks is None and param_name in params:
+                ticks = params.get(param_name)
+            if ticks is None:
+                return (0.0, 0.0)
+            ts = float(spec["tick_size"]) if spec.get("tick_size") is not None else 1.0
+            return (0.0, float(ticks) * ts * mult)
+
+        sl = frac_comp(self.stop_spec, "stop_ticks")
+        tp = frac_comp(self.tp_spec, "target_ticks")
+        trail = frac_comp(self.trail_spec, "trail_ticks")
+        be = frac_comp(self.be_spec, "be_trigger")
+        if self.fee_spec.get("frac") is not None:
+            fee = (float(self.fee_spec["frac"]), 0.0)
+        elif self.fee_spec.get("per_side") is not None:
+            fee = (0.0, float(self.fee_spec["per_side"]))
+        else:
+            fee = (0.0, 0.0)
+        if self.slip_spec.get("frac") is not None:
+            slip = (float(self.slip_spec["frac"]), 0.0)
+        elif self.slip_spec.get("ticks") is not None:
+            ts = float(self.slip_spec["tick_size"]) if self.slip_spec.get("tick_size") is not None else 1.0
+            slip = (0.0, float(self.slip_spec["ticks"]) * ts * mult)
+        else:
+            slip = (0.0, 0.0)
+        spec = self.entry_order_spec or {"type": "market"}
+        if spec.get("fraction") is not None:
+            off = (float(spec["fraction"]), 0.0)
+        elif spec.get("pct") is not None:
+            off = (float(spec["pct"]) / 100.0, 0.0)
+        elif spec.get("ticks") is not None:
+            ts = float(spec["tick_size"]) if spec.get("tick_size") is not None else 1.0
+            off = (0.0, float(spec["ticks"]) * ts * mult)
+        else:
+            off = (0.0, 0.0)
+        ps = self.partial_spec or {}
+        if ps.get("second_target_fraction") is not None:
+            tp2 = (float(ps["second_target_fraction"]), 0.0)
+        elif ps.get("second_target_pct") is not None:
+            tp2 = (float(ps["second_target_pct"]) / 100.0, 0.0)
+        elif ps.get("second_target_ticks") is not None:
+            ts = float(ps["tick_size"]) if ps.get("tick_size") is not None else 1.0
+            tp2 = (0.0, float(ps["second_target_ticks"]) * ts * mult)
+        else:
+            tp2 = (0.0, 0.0)
+        return (*sl, *tp, *fee, *slip, *trail, *be, *off, *tp2)
+
     def _run_one(
         self,
         ctx: dict[str, Any],
@@ -1043,6 +1101,80 @@ class Strategy:
         weights: dict[str, float] | None = None,
     ) -> Result:
         symbols = list(data.keys())
+        if (
+            _rust.backend() == "rust"
+            and all(self._rules.get(k) is None or isinstance(self._rules.get(k), str)
+                    for k in ("long_entry", "short_entry", "long_exit", "short_exit"))
+            and hasattr(_rust, "strategy_run_multi")
+            and _rust.load_library() is not None
+            and hasattr(_rust.load_library(), "kbt_multi_run")
+        ):
+            ctxs = [
+                self._context(data[sym], day_end=day_end, day_ids=day_ids, day_labels=day_labels,
+                              tz=tz, roll_hour=roll_hour)
+                for sym in symbols
+            ]
+            sl_sym, tp_sym, fee_sym, slip_sym, trail_sym, be_sym, off_sym, tp2_sym = [], [], [], [], [], [], [], []
+            first_order = self._order_and_partial(ctxs[0])
+            order_type_name, ttl_val, pfrac_val = first_order[0], first_order[2], first_order[3]
+            for ctx in ctxs:
+                sl_r, tp_r, fee_r, slip_r, trail_r, be_r = self._fractions(ctx, params)
+                _, off_r, _, _, tp2_r = self._order_and_partial(ctx)
+                sl_sym.append(sl_r); tp_sym.append(tp_r); fee_sym.append(fee_r); slip_sym.append(slip_r)
+                trail_sym.append(trail_r); be_sym.append(be_r); off_sym.append(off_r); tp2_sym.append(tp2_r)
+            if weights is None:
+                w = {sym: 1.0 / len(symbols) for sym in symbols}
+            else:
+                tot = float(sum(float(weights.get(sym, 0.0)) for sym in symbols))
+                if tot <= 0:
+                    raise ValueError("weights must sum to a positive value")
+                w = {sym: float(weights.get(sym, 0.0)) / tot for sym in symbols}
+            frames_in = []
+            for ctx in ctxs:
+                base = ["open", "high", "low", "close"]
+                names_s = base + [k for k in ctx["columns"] if k not in base]
+                frames_in.append({"names": names_s, "frame": ctx["frame"], "columns": ctx["columns"], "day_end": ctx["day_end"]})
+            rule_strings = [self._rules.get(k) or "" for k in ("long_entry", "long_exit", "short_entry", "short_exit")]
+            p_values = []
+            missing = None
+            for pn in param_names:
+                if pn not in params:
+                    missing = pn
+                    break
+                p_values.append(float(params[pn]))
+            if missing is not None:
+                raise ValueError(f"missing parameter: {missing}")
+            size_val = self.sizing_value if self.sizing_value is not None else float(self.contracts)
+            size_mode = {"fixed": 0, "risk": 1, "notional": 2, "leverage": 3}.get(self.sizing_mode, 0)
+            order_mode = {"market": 0, "limit": 1, "stop": 2}.get(order_type_name, 0)
+            out_r = _rust.strategy_run_multi(
+                frames_in, rule_strings, param_names, p_values, [w[sym] for sym in symbols],
+                float(self.contracts), float(self.init_cash), int(self.max_bars),
+                size_mode, float(size_val), order_mode, int(ttl_val), float(pfrac_val),
+                sl_sym, tp_sym, fee_sym, slip_sym, trail_sym, be_sym, off_sym, tp2_sym,
+                bool(record_trades),
+            )
+            ta: dict[str, np.ndarray] | None = None
+            if record_trades and len(out_r["pnls"]) == int(out_r["n_trades"]):
+                fields = ("entry_idx", "exit_idx", "entry_price", "exit_price", "side", "reason")
+                ta = {f: out_r[f] for f in fields}
+                sym_nt = [int(x) for x in out_r["sym_nt"]]
+                ta["symbol"] = np.repeat(np.array(symbols, dtype=object), sym_nt) if len(symbols) else np.empty(0, dtype=object)
+            return Result(
+                name=self.name,
+                params=params,
+                day_eq=out_r["day_eq"],
+                pnls=out_r["pnls"],
+                n_trades=int(out_r["n_trades"]),
+                max_drawdown_pct=float(out_r["max_drawdown_pct"]),
+                max_drawdown_duration_bars=int(out_r["max_drawdown_duration_bars"]),
+                init_cash=float(self.init_cash),
+                day_labels=ctxs[0].get("day_labels"),
+                n_bars=int(ctxs[0]["n"]),
+                extra={"symbols": symbols, "weights": w},
+                trade_arrays=ta,
+                symbol=None,
+            )
         parts: list[tuple[str, Result]] = []
         for sym in symbols:
             ctx = self._context(data[sym], day_end=day_end, day_ids=day_ids, day_labels=day_labels, tz=tz, roll_hour=roll_hour)
@@ -1414,11 +1546,66 @@ class Strategy:
         param_names = self._param_names(names)
         for key in self._rules:
             self._compile_rule(key, tuple(ctx["columns"].keys()), param_names)
+        splits = list(_val.walk_forward_splits(n_days, train_days, test_days, anchored=anchored))
+        obj_codes = {
+            "net_sharpe": 0, "net_return_pct": 1, "profit_factor": 2,
+            "calmar": 3, "sortino": 4, "max_drawdown_pct": 5, "trades": 6,
+        }
+        native_ok = (
+            _rust.backend() == "rust"
+            and objective in obj_codes
+            and all(self._rules.get(k) is None or isinstance(self._rules.get(k), str)
+                    for k in ("long_entry", "short_entry", "long_exit", "short_exit"))
+            and hasattr(_rust, "walk_forward_run")
+            and _rust.load_library() is not None
+            and hasattr(_rust.load_library(), "kbt_walk_forward_run")
+        )
+        if native_ok:
+            combos = [dict(zip(names, vals)) for vals in itertools.product(*(grid[k] for k in names))] if names else [{}]
+            comps = [self._fraction_components(p) for p in combos]
+            p_vals = np.array([[float(p.get(nm, 0.0)) for nm in param_names] for p in combos], dtype=np.float64) if combos else np.zeros((0, len(param_names)), dtype=np.float64)
+            if not param_names:
+                p_vals = np.zeros((len(combos), 0), dtype=np.float64)
+            comp_arrs = [[c[j] for c in comps] for j in range(16)]
+            rule_strings = [self._rules.get(k) or "" for k in ("long_entry", "long_exit", "short_entry", "short_exit")]
+            order_type_name, _, ttl_val, pfrac_val, _ = self._order_and_partial(ctx)
+            size_val = self.sizing_value if self.sizing_value is not None else float(self.contracts)
+            size_mode = {"fixed": 0, "risk": 1, "notional": 2, "leverage": 3}.get(self.sizing_mode, 0)
+            order_mode = {"market": 0, "limit": 1, "stop": 2}.get(order_type_name, 0)
+            w = workers if workers is not None else min(4, os.cpu_count() or 1)
+            tr_s = [int(x[0][0]) for x in splits]
+            tr_l = [int(len(x[0])) for x in splits]
+            te_s = [int(x[1][0]) for x in splits]
+            te_l = [int(len(x[1])) for x in splits]
+            native = _rust.walk_forward_run(
+                ctx["frame"], ctx["columns"], rule_strings, ctx["day_end"],
+                tr_s, tr_l, te_s, te_l, param_names, p_vals,
+                float(self.contracts), float(self.init_cash), int(self.max_bars),
+                size_mode, float(size_val), order_mode, int(ttl_val), float(pfrac_val),
+                *comp_arrs, int(obj_codes[objective]), int(w),
+            )
+            nrows = len(splits)
+            windows: list[dict[str, Any]] = []
+            for idx, (train_days_idx, test_days_idx) in enumerate(splits):
+                ksel = int(native["selected"][idx])
+                selected = dict(combos[ksel]) if 0 <= ksel < len(combos) else {}
+                tr_obj_v = float(native["train_objective"][idx])
+                te_ret_v = float(native["test_return_pct"][idx])
+                te_sh_v = float(native["test_sharpe"][idx])
+                windows.append({
+                    "window": idx + 1,
+                    "train_days": [int(train_days_idx[0]), int(train_days_idx[-1])],
+                    "test_days": [int(test_days_idx[0]), int(test_days_idx[-1])],
+                    "selected_params": selected,
+                    "train_objective": None if not math.isfinite(tr_obj_v) else tr_obj_v,
+                    "test_return_pct": te_ret_v if math.isfinite(te_ret_v) else 0.0,
+                    "test_sharpe": None if not math.isfinite(te_sh_v) else te_sh_v,
+                    "test_trades": int(native["test_trades"][idx]),
+                })
+            return WalkForwardResult(windows, native["combined_equity"], names)
         windows: list[dict[str, Any]] = []
         eq_parts: list[np.ndarray] = []
-        for space_idx, (train_days_idx, test_days_idx) in enumerate(
-            _val.walk_forward_splits(n_days, train_days, test_days, anchored=anchored)
-        ):
+        for space_idx, (train_days_idx, test_days_idx) in enumerate(splits):
             train_ctx = self._slice_context(ctx, (int(train_days_idx[0]), int(train_days_idx[-1]) + 1))
             test_ctx = self._slice_context(ctx, (int(test_days_idx[0]), int(test_days_idx[-1]) + 1))
             combos = [dict(zip(names, vals)) for vals in itertools.product(*(grid[k] for k in names))] if names else [{}]

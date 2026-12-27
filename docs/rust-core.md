@@ -15,7 +15,9 @@ C ABI shared library (`kolibribt/_native/libkolibribt_core.so|dylib|dll`).
 | `rust/src/io_parquet.rs` | pure-Rust Parquet reader (arrow-rs; numeric/bool/timestamp columns) |
 | `rust/src/io_csv.rs` | pure-Rust CSV parser (numeric/ts columns -> JSON arrays) |
 | `rust/src/validation.rs` | expected max Sharpe, Deflated Sharpe, PBO/CSCV, block-bootstrap Monte Carlo |
-| `rust/src/strategy.rs` | single-symbol Strategy run: rule strings -> bitsets -> advanced kernel (C ABI, Rust-managed result buffers) |
+| `rust/src/strategy.rs` | single-symbol, multi-symbol portfolio and parallel walk-forward orchestration: rule strings -> bitsets -> advanced kernel (C ABI, Rust-managed result buffers) |
+| `rust/src/simd.rs` | runtime-dispatched AVX2 kernels (rules, metrics, indicators, tick, options marks) with scalar fallbacks |
+| `rust/src/io_csv.rs`, `io_parquet.rs`, `io_bin.rs` | streaming CSV/Parquet/Feather readers and Rust-owned column handles for zero-copy NumPy views |
 | `rust/src/rules.rs` | safe rule DSL parser/validator/evaluator (float64 arrays, functions/indicators, bitset output) |
 | `rust/src/options.rs` | Black-Scholes price/greeks (cancellation-safe OTM/parity), bracketed Newton implied volatility, multi-leg options backtester |
 | `rust/src/bin/kolibri_rs.rs` | pure-Rust CLI: `bench`, `run <csv> <spec.json>`, `sweep <csv> <spec.json>` |
@@ -52,6 +54,20 @@ as needing explicit array contracts; the numeric kernels were ported manually
 against recorded/golden expected values (the same fixture outputs as the Python
 tests) and verified with the parity tests above. `rust-anything analyze` output
 can be reproduced with the command in the repo root.
+
+## Zero-copy IO and orchestration
+
+- `kbt_io_open` returns an opaque Rust table handle with typed `Vec<f64>`/`Vec<i64>`
+  columns; Python wraps each column as a NumPy view whose `ctypes` base keeps the
+  Rust handle alive (`_IoOwner`), avoiding the previous packed-buffer + `.copy()`
+  path.
+- CSV parsing streams through `BufReader` line-by-line instead of loading the whole
+  file into a `String`; Parquet/Feather readers stream record batches directly into
+  typed column buffers.
+- `kbt_multi_run` runs symbols in Rust scoped threads and combines the weighted
+  daily-return portfolio in Rust. `kbt_walk_forward_run` runs the window loop in
+  Rust with a scoped parallel combo pool, selecting the best combo by rounded
+  objective metric and assembling the combined equity curve in Rust.
 
 ## Native benchmark snapshot
 

@@ -16,24 +16,19 @@ pub fn shift_core(x: &[f64], period: i64, out: &mut [f64]) {
 }
 
 pub fn diff_core(x: &[f64], period: i64, out: &mut [f64]) {
-    let n = x.len();
-    shift_core(x, period, out);
-    for i in 0..n {
-        out[i] = x[i] - out[i];
-    }
+    for v in out.iter_mut() { *v = f64::NAN; }
+    if period < 0 { return; }
+    let p = period as usize;
+    if p >= x.len() { return; }
+    crate::simd::diff_period(x, p, out);
 }
 
 pub fn change_core(x: &[f64], period: i64, out: &mut [f64]) {
-    let n = x.len();
-    let mut prev = vec![f64::NAN; n];
-    shift_core(x, period, &mut prev);
-    for i in 0..n {
-        out[i] = if prev[i] != 0.0 && !prev[i].is_nan() {
-            x[i] / prev[i] - 1.0
-        } else {
-            f64::NAN
-        };
-    }
+    for v in out.iter_mut() { *v = f64::NAN; }
+    if period < 0 { return; }
+    let p = period as usize;
+    if p >= x.len() { return; }
+    crate::simd::change_period(x, p, out);
 }
 
 pub fn rolling_mean_core(x: &[f64], window: i64, out: &mut [f64]) {
@@ -362,12 +357,7 @@ pub fn cross_core(a: &[f64], b: &[f64], above: bool, out: &mut [u8]) {
 }
 
 pub fn clip_core(x: &[f64], lo: f64, hi: f64, out: &mut [f64]) {
-    for i in 0..x.len() {
-        let mut v = x[i];
-        if v < lo { v = lo; }
-        if v > hi { v = hi; }
-        out[i] = v;
-    }
+    crate::simd::clip(x, lo, hi, out);
 }
 
 // ---------------------------------------------------------------------------

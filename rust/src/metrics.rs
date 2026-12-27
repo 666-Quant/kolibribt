@@ -6,26 +6,77 @@ fn finite_values(x: &[f64]) -> Vec<f64> {
     x.iter().copied().filter(|v| v.is_finite()).collect()
 }
 
+#[inline]
+fn sum_slice(x: &[f64]) -> f64 {
+    #[cfg(target_arch = "x86_64")]
+    if crate::simd::avx2_available() {
+        return unsafe { sum_slice_avx2(x) };
+    }
+    x.iter().copied().sum()
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn sum_slice_avx2(x: &[f64]) -> f64 {
+    use std::arch::x86_64::*;
+    let n = x.len();
+    let mut acc = _mm256_setzero_pd();
+    let mut i = 0usize;
+    while i + 4 <= n {
+        acc = _mm256_add_pd(acc, _mm256_loadu_pd(x.as_ptr().add(i)));
+        i += 4;
+    }
+    let mut buf = [0.0f64; 4];
+    _mm256_storeu_pd(buf.as_mut_ptr(), acc);
+    let mut s = buf[0] + buf[1] + buf[2] + buf[3];
+    while i < n { s += x[i]; i += 1; }
+    s
+}
+
+#[inline]
+fn sum_sq_diff(x: &[f64], mean: f64) -> f64 {
+    #[cfg(target_arch = "x86_64")]
+    if crate::simd::avx2_available() {
+        return unsafe { sum_sq_diff_avx2(x, mean) };
+    }
+    let mut ss = 0.0;
+    for v in x { let d = *v - mean; ss += d * d; }
+    ss
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn sum_sq_diff_avx2(x: &[f64], mean: f64) -> f64 {
+    use std::arch::x86_64::*;
+    let n = x.len();
+    let vm = _mm256_set1_pd(mean);
+    let mut acc = _mm256_setzero_pd();
+    let mut i = 0usize;
+    while i + 4 <= n {
+        let d = _mm256_sub_pd(_mm256_loadu_pd(x.as_ptr().add(i)), vm);
+        acc = _mm256_add_pd(acc, _mm256_mul_pd(d, d));
+        i += 4;
+    }
+    let mut buf = [0.0f64; 4];
+    _mm256_storeu_pd(buf.as_mut_ptr(), acc);
+    let mut ss = buf[0] + buf[1] + buf[2] + buf[3];
+    while i < n { let d = x[i] - mean; ss += d * d; i += 1; }
+    ss
+}
+
 fn mean_sd(x: &[f64], ddof: i64) -> (f64, f64) {
     let n = x.len();
     if n == 0 { return (nan(), nan()); }
-    let mut s = 0.0;
-    for v in x { s += *v; }
+    let s = sum_slice(x);
     let mean = s / n as f64;
     let denom = n as i64 - ddof;
     if denom <= 0 { return (mean, nan()); }
-    let mut ss = 0.0;
-    for v in x { let d = *v - mean; ss += d * d; }
+    let ss = sum_sq_diff(x, mean);
     (mean, (ss / denom as f64).sqrt())
 }
 
 pub fn daily_returns(eq: &[f64], base: f64, out: &mut [f64]) {
-    let n = eq.len();
-    for i in 0..n {
-        let prev = if i == 0 { base } else { eq[i - 1] };
-        let r = if prev != 0.0 { eq[i] / prev - 1.0 } else { 0.0 };
-        out[i] = if r.is_finite() { r } else { 0.0 };
-    }
+    crate::simd::daily_returns(eq, base, out);
 }
 
 pub fn sharpe(x: &[f64], periods: f64, rf: f64) -> f64 {
