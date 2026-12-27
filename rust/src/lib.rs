@@ -3,19 +3,28 @@
 //! with the exact same semantics as the legacy Python kernels in `_fast.py`, plus
 //! pure-Rust tick/L2 orderflow and options engines.
 
-pub mod tick;
-pub mod options;
+#![allow(clippy::missing_safety_doc)]
+#![allow(clippy::needless_range_loop)]
+#![allow(clippy::too_many_arguments)]
+#![allow(clippy::manual_div_ceil)]
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+#![allow(clippy::type_complexity)]
+#![allow(clippy::approx_constant)]
+#![allow(clippy::excessive_precision)]
+
 pub mod indicators;
-pub mod rules;
-pub mod metrics;
-pub mod validation;
+pub mod io_bin;
 pub mod io_csv;
 pub mod io_parquet;
-pub mod io_bin;
-pub mod strategy;
-pub mod simd;
-pub mod trading;
+pub mod metrics;
+pub mod options;
 pub mod report;
+pub mod rules;
+pub mod simd;
+pub mod strategy;
+pub mod tick;
+pub mod trading;
+pub mod validation;
 
 #[inline(always)]
 fn next_set_bit(bits: &[u64], n: usize, start: usize) -> usize {
@@ -55,7 +64,7 @@ fn next_barrier(
     tp: f64,
 ) -> usize {
     let n = high.len();
-    let mut j = j_in;
+    let j = j_in;
     let mut limit = limit_in;
     if limit >= n {
         limit = n - 1;
@@ -167,7 +176,11 @@ pub fn simulate_fast_bits(
         if el >= n && es >= n {
             break;
         }
-        let (e, direction) = if es >= n || (el < n && el < es) { (el, 1i32) } else { (es, -1i32) };
+        let (e, direction) = if es >= n || (el < n && el < es) {
+            (el, 1i32)
+        } else {
+            (es, -1i32)
+        };
         let g = e + 1;
         if g >= n {
             break;
@@ -183,15 +196,31 @@ pub fn simulate_fast_bits(
             let en = oj * (1.0 + slip_frac);
             (
                 en,
-                if sl_stop > 0.0 { en * (1.0 - sl_stop) } else { 0.0 },
-                if tp_stop > 0.0 { en * (1.0 + tp_stop) } else { 0.0 },
+                if sl_stop > 0.0 {
+                    en * (1.0 - sl_stop)
+                } else {
+                    0.0
+                },
+                if tp_stop > 0.0 {
+                    en * (1.0 + tp_stop)
+                } else {
+                    0.0
+                },
             )
         } else {
             let en = oj * (1.0 - slip_frac);
             (
                 en,
-                if sl_stop > 0.0 { en * (1.0 + sl_stop) } else { 0.0 },
-                if tp_stop > 0.0 { en * (1.0 - tp_stop) } else { 0.0 },
+                if sl_stop > 0.0 {
+                    en * (1.0 + sl_stop)
+                } else {
+                    0.0
+                },
+                if tp_stop > 0.0 {
+                    en * (1.0 - tp_stop)
+                } else {
+                    0.0
+                },
             )
         };
         let entry_fee = entry * contracts * fee_frac;
@@ -201,7 +230,11 @@ pub fn simulate_fast_bits(
         } else {
             entry - (peak_eq - cash + entry_fee) / contracts
         };
-        let mut trough_px = if pos > 0 { f64::INFINITY } else { f64::NEG_INFINITY };
+        let mut trough_px = if pos > 0 {
+            f64::INFINITY
+        } else {
+            f64::NEG_INFINITY
+        };
         let mut j = g;
         let mut exit_pending = false;
 
@@ -242,9 +275,14 @@ pub fn simulate_fast_bits(
                 xs_c
             };
             let lim = if sig_bar < n { sig_bar } else { n - 1 };
-            let barr_bar = next_barrier(high, low, hi_max, lo_min, block_size, j, lim, pos, stop, tp);
+            let barr_bar =
+                next_barrier(high, low, hi_max, lo_min, block_size, j, lim, pos, stop, tp);
             let q_end = if barr_bar > sig_bar {
-                if sig_bar < n { sig_bar } else { n }
+                if sig_bar < n {
+                    sig_bar
+                } else {
+                    n
+                }
             } else {
                 barr_bar
             };
@@ -318,7 +356,11 @@ pub fn simulate_fast_bits(
 
             if j >= n {
                 let cj2 = close[n - 1];
-                let gross = if pos > 0 { (cj2 - entry) * contracts } else { (entry - cj2) * contracts };
+                let gross = if pos > 0 {
+                    (cj2 - entry) * contracts
+                } else {
+                    (entry - cj2) * contracts
+                };
                 let p = gross - cj2 * contracts * fee_frac;
                 pnls[nt] = p;
                 nt += 1;
@@ -351,10 +393,18 @@ pub fn simulate_fast_bits(
                     }
                 }
                 let (ex, gross) = if pos > 0 {
-                    let exv = if is_stop { hit_px * (1.0 - slip_frac) } else { hit_px };
+                    let exv = if is_stop {
+                        hit_px * (1.0 - slip_frac)
+                    } else {
+                        hit_px
+                    };
                     (exv, (exv - entry) * contracts)
                 } else {
-                    let exv = if is_stop { hit_px * (1.0 + slip_frac) } else { hit_px };
+                    let exv = if is_stop {
+                        hit_px * (1.0 + slip_frac)
+                    } else {
+                        hit_px
+                    };
                     (exv, (entry - exv) * contracts)
                 };
                 let p = gross - ex * contracts * fee_frac - entry_fee;
@@ -445,7 +495,11 @@ pub fn simulate_fast_bits(
             j += 1;
             if j >= n {
                 let cj2 = close[n - 1];
-                let gross = if pos > 0 { (cj2 - entry) * contracts } else { (entry - cj2) * contracts };
+                let gross = if pos > 0 {
+                    (cj2 - entry) * contracts
+                } else {
+                    (entry - cj2) * contracts
+                };
                 let p = gross - cj2 * contracts * fee_frac;
                 pnls[nt] = p;
                 nt += 1;
@@ -466,7 +520,11 @@ pub fn simulate_fast_bits(
             max_dur = dur_end;
         }
     }
-    SimResult { n_trades: nt, max_dd_pct, max_dur }
+    SimResult {
+        n_trades: nt,
+        max_dd_pct,
+        max_dur,
+    }
 }
 
 unsafe fn slice_f64<'a>(p: *const f64, n: usize) -> &'a [f64] {
@@ -660,11 +718,34 @@ pub unsafe extern "C" fn kbt_run_threshold_f64(
         }
     }
     kbt_simulate_fast_bits(
-        open, high, low, close, n,
-        lo_buf.as_ptr(), so_buf.as_ptr(), xl_bits, xs_bits, n_words,
-        day_end, nd, hi_max, lo_min, n_blocks, block_size,
-        contracts, sl_stop, tp_stop, fee_frac, slip_frac, init_cash,
-        out_day_eq, out_pnls, pnls_cap, out_nt, out_dd, out_dur,
+        open,
+        high,
+        low,
+        close,
+        n,
+        lo_buf.as_ptr(),
+        so_buf.as_ptr(),
+        xl_bits,
+        xs_bits,
+        n_words,
+        day_end,
+        nd,
+        hi_max,
+        lo_min,
+        n_blocks,
+        block_size,
+        contracts,
+        sl_stop,
+        tp_stop,
+        fee_frac,
+        slip_frac,
+        init_cash,
+        out_day_eq,
+        out_pnls,
+        pnls_cap,
+        out_nt,
+        out_dd,
+        out_dur,
     );
 }
 
@@ -719,11 +800,34 @@ pub unsafe extern "C" fn kbt_run_threshold_f32(
         }
     }
     kbt_simulate_fast_bits(
-        open, high, low, close, n,
-        lo_buf.as_ptr(), so_buf.as_ptr(), xl_bits, xs_bits, n_words,
-        day_end, nd, hi_max, lo_min, n_blocks, block_size,
-        contracts, sl_stop, tp_stop, fee_frac, slip_frac, init_cash,
-        out_day_eq, out_pnls, pnls_cap, out_nt, out_dd, out_dur,
+        open,
+        high,
+        low,
+        close,
+        n,
+        lo_buf.as_ptr(),
+        so_buf.as_ptr(),
+        xl_bits,
+        xs_bits,
+        n_words,
+        day_end,
+        nd,
+        hi_max,
+        lo_min,
+        n_blocks,
+        block_size,
+        contracts,
+        sl_stop,
+        tp_stop,
+        fee_frac,
+        slip_frac,
+        init_cash,
+        out_day_eq,
+        out_pnls,
+        pnls_cap,
+        out_nt,
+        out_dd,
+        out_dur,
     );
 }
 
@@ -1098,10 +1202,13 @@ unsafe fn sweep_create_inner(
     init_cash: f64,
     workers: usize,
 ) -> *mut SweepHandle {
-    let n = close.len();
     let nd = day_end.len();
     let m = thrs.len();
-    let w = if workers == 0 { 1 } else { workers.min(m.max(1)) };
+    let w = if workers == 0 {
+        1
+    } else {
+        workers.min(m.max(1))
+    };
     let results: Vec<std::sync::Mutex<Option<SweepItem>>> =
         (0..m).map(|_| std::sync::Mutex::new(None)).collect();
     let next = AtomicUsize::new(0);
@@ -1134,9 +1241,26 @@ unsafe fn sweep_create_inner(
                         let mut deq = vec![0.0f64; nd];
                         let mut pn_buf = vec![0.0f64; cap];
                         let r = simulate_fast_bits(
-                            open, high, low, close, lo, so, xl_bits, xs_bits, day_end,
-                            hi_max, lo_min, block_size, contracts, sls[k], tps[k],
-                            fee_frac, slip_frac, init_cash, &mut deq, &mut pn_buf,
+                            open,
+                            high,
+                            low,
+                            close,
+                            lo,
+                            so,
+                            xl_bits,
+                            xs_bits,
+                            day_end,
+                            hi_max,
+                            lo_min,
+                            block_size,
+                            contracts,
+                            sls[k],
+                            tps[k],
+                            fee_frac,
+                            slip_frac,
+                            init_cash,
+                            &mut deq,
+                            &mut pn_buf,
                         );
                         pn_buf.truncate(r.n_trades);
                         let item = SweepItem {
@@ -1189,11 +1313,26 @@ pub unsafe extern "C" fn kbt_sweep_create_f32(
     let feat = FeatureRef::F32(std::slice::from_raw_parts(feature, n));
     let thrs = std::slice::from_raw_parts(thresholds, m);
     sweep_create_inner(
-        feat, thrs, slice_f64(open, n), slice_f64(high, n), slice_f64(low, n), slice_f64(close, n),
-        slice_u64(xl_bits, n_words), slice_u64(xs_bits, n_words), n_words,
-        slice_i64(day_end, nd), slice_f64(hi_max, n_blocks), slice_f64(lo_min, n_blocks),
-        block_size, contracts, std::slice::from_raw_parts(sls, m), std::slice::from_raw_parts(tps, m),
-        fee_frac, slip_frac, init_cash, workers,
+        feat,
+        thrs,
+        slice_f64(open, n),
+        slice_f64(high, n),
+        slice_f64(low, n),
+        slice_f64(close, n),
+        slice_u64(xl_bits, n_words),
+        slice_u64(xs_bits, n_words),
+        n_words,
+        slice_i64(day_end, nd),
+        slice_f64(hi_max, n_blocks),
+        slice_f64(lo_min, n_blocks),
+        block_size,
+        contracts,
+        std::slice::from_raw_parts(sls, m),
+        std::slice::from_raw_parts(tps, m),
+        fee_frac,
+        slip_frac,
+        init_cash,
+        workers,
     )
 }
 
@@ -1227,11 +1366,26 @@ pub unsafe extern "C" fn kbt_sweep_create_f64(
     let feat = FeatureRef::F64(std::slice::from_raw_parts(feature, n));
     let thrs = std::slice::from_raw_parts(thresholds, m);
     sweep_create_inner(
-        feat, thrs, slice_f64(open, n), slice_f64(high, n), slice_f64(low, n), slice_f64(close, n),
-        slice_u64(xl_bits, n_words), slice_u64(xs_bits, n_words), n_words,
-        slice_i64(day_end, nd), slice_f64(hi_max, n_blocks), slice_f64(lo_min, n_blocks),
-        block_size, contracts, std::slice::from_raw_parts(sls, m), std::slice::from_raw_parts(tps, m),
-        fee_frac, slip_frac, init_cash, workers,
+        feat,
+        thrs,
+        slice_f64(open, n),
+        slice_f64(high, n),
+        slice_f64(low, n),
+        slice_f64(close, n),
+        slice_u64(xl_bits, n_words),
+        slice_u64(xs_bits, n_words),
+        n_words,
+        slice_i64(day_end, nd),
+        slice_f64(hi_max, n_blocks),
+        slice_f64(lo_min, n_blocks),
+        block_size,
+        contracts,
+        std::slice::from_raw_parts(sls, m),
+        std::slice::from_raw_parts(tps, m),
+        fee_frac,
+        slip_frac,
+        init_cash,
+        workers,
     )
 }
 
@@ -1264,7 +1418,12 @@ pub unsafe extern "C" fn kbt_sweep_copy_day_eq(h: *const SweepHandle, idx: usize
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn kbt_sweep_copy_pnls(h: *const SweepHandle, idx: usize, out: *mut f64, cap: usize) -> usize {
+pub unsafe extern "C" fn kbt_sweep_copy_pnls(
+    h: *const SweepHandle,
+    idx: usize,
+    out: *mut f64,
+    cap: usize,
+) -> usize {
     let hh: &SweepHandle = &*h;
     let it = &hh.items[idx];
     let k = it.pnls.len().min(cap);
@@ -1274,14 +1433,18 @@ pub unsafe extern "C" fn kbt_sweep_copy_pnls(h: *const SweepHandle, idx: usize, 
 
 #[no_mangle]
 pub unsafe extern "C" fn kbt_sweep_day_eq_ptr(h: *const SweepHandle, idx: usize) -> *const f64 {
-    if h.is_null() { return std::ptr::null(); }
+    if h.is_null() {
+        return std::ptr::null();
+    }
     let hh = &*h;
     hh.items[idx].day_eq.as_ptr()
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn kbt_sweep_pnls_ptr(h: *const SweepHandle, idx: usize) -> *const f64 {
-    if h.is_null() { return std::ptr::null(); }
+    if h.is_null() {
+        return std::ptr::null();
+    }
     let hh = &*h;
     hh.items[idx].pnls.as_ptr()
 }
@@ -1413,7 +1576,11 @@ pub fn simulate_advanced_core(
         if el >= n && es >= n {
             break;
         }
-        let (e, direction) = if es >= n || (el < n && el < es) { (el, 1i32) } else { (es, -1i32) };
+        let (e, direction) = if es >= n || (el < n && el < es) {
+            (el, 1i32)
+        } else {
+            (es, -1i32)
+        };
 
         let mut g: i64;
         let mut fill: f64;
@@ -1424,18 +1591,34 @@ pub fn simulate_advanced_core(
             }
             let gu = g as usize;
             let oj = open[gu];
-            fill = if direction > 0 { oj * (1.0 + slip_frac) } else { oj * (1.0 - slip_frac) };
+            fill = if direction > 0 {
+                oj * (1.0 + slip_frac)
+            } else {
+                oj * (1.0 - slip_frac)
+            };
         } else {
             let level = if direction > 0 {
-                if entry_order_type == 1 { close[e] * (1.0 - entry_offset_frac) } else { close[e] * (1.0 + entry_offset_frac) }
+                if entry_order_type == 1 {
+                    close[e] * (1.0 - entry_offset_frac)
+                } else {
+                    close[e] * (1.0 + entry_offset_frac)
+                }
             } else {
-                if entry_order_type == 1 { close[e] * (1.0 + entry_offset_frac) } else { close[e] * (1.0 - entry_offset_frac) }
+                if entry_order_type == 1 {
+                    close[e] * (1.0 + entry_offset_frac)
+                } else {
+                    close[e] * (1.0 - entry_offset_frac)
+                }
             };
             let start_j = e + 1;
             if start_j >= n {
                 break;
             }
-            let end_j: usize = if entry_ttl <= 0 { n - 1 } else { ((e as i64 + entry_ttl) as usize).min(n - 1) };
+            let end_j: usize = if entry_ttl <= 0 {
+                n - 1
+            } else {
+                ((e as i64 + entry_ttl) as usize).min(n - 1)
+            };
             g = -1;
             fill = 0.0;
             let mut jj = start_j;
@@ -1449,7 +1632,8 @@ pub fn simulate_advanced_core(
                         }
                     } else if high[jj] >= level {
                         g = jj as i64;
-                        fill = (if open[jj] > level { open[jj] } else { level }) * (1.0 + slip_frac);
+                        fill =
+                            (if open[jj] > level { open[jj] } else { level }) * (1.0 + slip_frac);
                         break;
                     }
                 } else if entry_order_type == 1 {
@@ -1486,15 +1670,35 @@ pub fn simulate_advanced_core(
         let mut stop;
         let mut tp;
         if direction > 0 {
-            stop = if sl_stop > 0.0 { entry * (1.0 - sl_stop) } else { 0.0 };
-            tp = if tp_stop > 0.0 { entry * (1.0 + tp_stop) } else { 0.0 };
+            stop = if sl_stop > 0.0 {
+                entry * (1.0 - sl_stop)
+            } else {
+                0.0
+            };
+            tp = if tp_stop > 0.0 {
+                entry * (1.0 + tp_stop)
+            } else {
+                0.0
+            };
         } else {
-            stop = if sl_stop > 0.0 { entry * (1.0 + sl_stop) } else { 0.0 };
-            tp = if tp_stop > 0.0 { entry * (1.0 - tp_stop) } else { 0.0 };
+            stop = if sl_stop > 0.0 {
+                entry * (1.0 + sl_stop)
+            } else {
+                0.0
+            };
+            tp = if tp_stop > 0.0 {
+                entry * (1.0 - tp_stop)
+            } else {
+                0.0
+            };
         }
 
         let mut c_trade = if sizing_mode == 1 {
-            if sl_stop > 0.0 { (size_value * init_cash) / (sl_stop * entry) } else { contracts_arg }
+            if sl_stop > 0.0 {
+                (size_value * init_cash) / (sl_stop * entry)
+            } else {
+                contracts_arg
+            }
         } else if sizing_mode == 2 {
             size_value / entry
         } else if sizing_mode == 3 {
@@ -1506,7 +1710,7 @@ pub fn simulate_advanced_core(
             c_trade = contracts_arg;
         }
         let entry_fee = entry * c_trade * fee_frac;
-        let mut pos = direction;
+        let pos = direction;
         let mut pos_size = c_trade;
         let mut entry_fee_rem = entry_fee;
         let mut partial_done = false;
@@ -1515,7 +1719,11 @@ pub fn simulate_advanced_core(
         } else {
             entry - (peak_eq - cash + entry_fee_rem) / pos_size
         };
-        let mut trough_px = if pos > 0 { f64::INFINITY } else { f64::NEG_INFINITY };
+        let mut trough_px = if pos > 0 {
+            f64::INFINITY
+        } else {
+            f64::NEG_INFINITY
+        };
         let mut best_px = entry;
         let mut j = gu;
         let mut exit_pending = false;
@@ -1554,7 +1762,11 @@ pub fn simulate_advanced_core(
                     i = j;
                     break;
                 }
-                let time_bar: usize = if max_bars > 0 { gu_saved + max_bars as usize } else { usize::MAX };
+                let time_bar: usize = if max_bars > 0 {
+                    gu_saved + max_bars as usize
+                } else {
+                    usize::MAX
+                };
                 if j >= time_bar {
                     let oj3 = open[j];
                     let (ex, gross) = if pos > 0 {
@@ -1608,7 +1820,18 @@ pub fn simulate_advanced_core(
                 let barr_bar = if j > limit {
                     limit + 1
                 } else {
-                    next_barrier(high, low, adv_hi_max, adv_lo_min, adv_block_size, j, limit, pos, stop, tp)
+                    next_barrier(
+                        high,
+                        low,
+                        adv_hi_max,
+                        adv_lo_min,
+                        adv_block_size,
+                        j,
+                        limit,
+                        pos,
+                        stop,
+                        tp,
+                    )
                 };
                 let mut q_end = barr_bar;
                 if sig_bar < q_end {
@@ -1633,7 +1856,8 @@ pub fn simulate_advanced_core(
                         } else {
                             if cj < trough_px {
                                 trough_px = cj;
-                                let dd = (cash + pos_size * (cj - entry) - entry_fee_rem) / peak_eq - 1.0;
+                                let dd = (cash + pos_size * (cj - entry) - entry_fee_rem) / peak_eq
+                                    - 1.0;
                                 if dd < -max_dd_pct / 100.0 {
                                     max_dd_pct = -dd * 100.0;
                                 }
@@ -1653,7 +1877,8 @@ pub fn simulate_advanced_core(
                     } else {
                         if cj > trough_px {
                             trough_px = cj;
-                            let dd = (cash + pos_size * (entry - cj) - entry_fee_rem) / peak_eq - 1.0;
+                            let dd =
+                                (cash + pos_size * (entry - cj) - entry_fee_rem) / peak_eq - 1.0;
                             if dd < -max_dd_pct / 100.0 {
                                 max_dd_pct = -dd * 100.0;
                             }
@@ -1680,7 +1905,11 @@ pub fn simulate_advanced_core(
 
                 if j >= n {
                     let cj2 = close[n - 1];
-                    let gross = if pos > 0 { (cj2 - entry) * pos_size } else { (entry - cj2) * pos_size };
+                    let gross = if pos > 0 {
+                        (cj2 - entry) * pos_size
+                    } else {
+                        (entry - cj2) * pos_size
+                    };
                     let p = gross - cj2 * pos_size * fee_frac;
                     pnls[nt] = p;
                     if record_trades {
@@ -1727,10 +1956,18 @@ pub fn simulate_advanced_core(
                     }
                     if hit {
                         let (ex, gross) = if pos > 0 {
-                            let exv = if is_stop { hit_px * (1.0 - slip_frac) } else { hit_px };
+                            let exv = if is_stop {
+                                hit_px * (1.0 - slip_frac)
+                            } else {
+                                hit_px
+                            };
                             (exv, (exv - entry) * pos_size)
                         } else {
-                            let exv = if is_stop { hit_px * (1.0 + slip_frac) } else { hit_px };
+                            let exv = if is_stop {
+                                hit_px * (1.0 + slip_frac)
+                            } else {
+                                hit_px
+                            };
                             (exv, (entry - exv) * pos_size)
                         };
                         if !is_stop && partial_frac > 0.0 && !partial_done {
@@ -1757,9 +1994,17 @@ pub fn simulate_advanced_core(
                             } else {
                                 entry - (peak_eq - cash + entry_fee_rem) / pos_size
                             };
-                            trough_px = if pos > 0 { f64::INFINITY } else { f64::NEG_INFINITY };
+                            trough_px = if pos > 0 {
+                                f64::INFINITY
+                            } else {
+                                f64::NEG_INFINITY
+                            };
                             if tp2_frac > 0.0 {
-                                tp = if pos > 0 { entry * (1.0 + tp2_frac) } else { entry * (1.0 - tp2_frac) };
+                                tp = if pos > 0 {
+                                    entry * (1.0 + tp2_frac)
+                                } else {
+                                    entry * (1.0 - tp2_frac)
+                                };
                             } else {
                                 tp = 0.0;
                             }
@@ -1774,7 +2019,9 @@ pub fn simulate_advanced_core(
                                 } else {
                                     if cj < trough_px {
                                         trough_px = cj;
-                                        let dd = (cash + pos_size * (cj - entry) - entry_fee_rem) / peak_eq - 1.0;
+                                        let dd = (cash + pos_size * (cj - entry) - entry_fee_rem)
+                                            / peak_eq
+                                            - 1.0;
                                         if dd < -max_dd_pct / 100.0 {
                                             max_dd_pct = -dd * 100.0;
                                         }
@@ -1794,7 +2041,9 @@ pub fn simulate_advanced_core(
                             } else {
                                 if cj > trough_px {
                                     trough_px = cj;
-                                    let dd = (cash + pos_size * (entry - cj) - entry_fee_rem) / peak_eq - 1.0;
+                                    let dd = (cash + pos_size * (entry - cj) - entry_fee_rem)
+                                        / peak_eq
+                                        - 1.0;
                                     if dd < -max_dd_pct / 100.0 {
                                         max_dd_pct = -dd * 100.0;
                                     }
@@ -1834,7 +2083,11 @@ pub fn simulate_advanced_core(
                             j += 1;
                             if j >= n {
                                 let cj2 = close[n - 1];
-                                let gross2 = if pos > 0 { (cj2 - entry) * pos_size } else { (entry - cj2) * pos_size };
+                                let gross2 = if pos > 0 {
+                                    (cj2 - entry) * pos_size
+                                } else {
+                                    (entry - cj2) * pos_size
+                                };
                                 let p2 = gross2 - cj2 * pos_size * fee_frac;
                                 pnls[nt] = p2;
                                 if record_trades {
@@ -1864,7 +2117,6 @@ pub fn simulate_advanced_core(
                                 tr_reason[nt] = if is_stop { REASON_STOP } else { REASON_TP };
                             }
                             nt += 1;
-                            pos = 0;
                             last_eq = cash;
                             if cash >= peak_eq {
                                 peak_eq = cash;
@@ -1903,7 +2155,8 @@ pub fn simulate_advanced_core(
                     } else {
                         if cj < trough_px {
                             trough_px = cj;
-                            let dd = (cash + pos_size * (cj - entry) - entry_fee_rem) / peak_eq - 1.0;
+                            let dd =
+                                (cash + pos_size * (cj - entry) - entry_fee_rem) / peak_eq - 1.0;
                             if dd < -max_dd_pct / 100.0 {
                                 max_dd_pct = -dd * 100.0;
                             }
@@ -1963,7 +2216,11 @@ pub fn simulate_advanced_core(
                 j += 1;
                 if j >= n {
                     let cj2 = close[n - 1];
-                    let gross = if pos > 0 { (cj2 - entry) * pos_size } else { (entry - cj2) * pos_size };
+                    let gross = if pos > 0 {
+                        (cj2 - entry) * pos_size
+                    } else {
+                        (entry - cj2) * pos_size
+                    };
                     let p = gross - cj2 * pos_size * fee_frac;
                     pnls[nt] = p;
                     if record_trades {
@@ -1981,135 +2238,16 @@ pub fn simulate_advanced_core(
                 }
             }
         } else {
-        loop {
-            if exit_pending {
-                let oj2 = open[j];
-                let (ex, gross) = if pos > 0 {
-                    let exv = oj2 * (1.0 - slip_frac);
-                    (exv, (exv - entry) * pos_size)
-                } else {
-                    let exv = oj2 * (1.0 + slip_frac);
-                    (exv, (entry - exv) * pos_size)
-                };
-                let p = gross - ex * pos_size * fee_frac - entry_fee_rem;
-                cash += p;
-                pnls[nt] = p;
-                if record_trades {
-                    tr_entry[nt] = gu as i64;
-                    tr_exit[nt] = j as i64;
-                    tr_epx[nt] = entry;
-                    tr_xpx[nt] = ex;
-                    tr_side[nt] = pos;
-                    tr_reason[nt] = REASON_SIGNAL;
-                }
-                nt += 1;
-                last_eq = cash;
-                if j as i64 == next_de && day_k < nd {
-                    day_eq[day_k] = last_eq;
-                    day_k += 1;
-                    next_de = if day_k < nd { day_end[day_k] } else { n as i64 };
-                }
-                let _ = pos;
-                i = j;
-                break;
-            }
-
-            if max_bars > 0 && (j as i64 - gu as i64) >= max_bars {
-                let oj3 = open[j];
-                let (ex, gross) = if pos > 0 {
-                    let exv = oj3 * (1.0 - slip_frac);
-                    (exv, (exv - entry) * pos_size)
-                } else {
-                    let exv = oj3 * (1.0 + slip_frac);
-                    (exv, (entry - exv) * pos_size)
-                };
-                let p = gross - ex * pos_size * fee_frac - entry_fee_rem;
-                cash += p;
-                pnls[nt] = p;
-                if record_trades {
-                    tr_entry[nt] = gu as i64;
-                    tr_exit[nt] = j as i64;
-                    tr_epx[nt] = entry;
-                    tr_xpx[nt] = ex;
-                    tr_side[nt] = pos;
-                    tr_reason[nt] = REASON_TIME;
-                }
-                nt += 1;
-                last_eq = cash;
-                if j as i64 == next_de && day_k < nd {
-                    day_eq[day_k] = last_eq;
-                    day_k += 1;
-                    next_de = if day_k < nd { day_end[day_k] } else { n as i64 };
-                }
-                let _ = pos;
-                i = j;
-                break;
-            }
-
-            let oo = open[j];
-            let hh = high[j];
-            let ll = low[j];
-            let mut hit = false;
-            let mut is_stop = false;
-            let mut hit_px = 0.0f64;
-            if pos > 0 {
-                if stop > 0.0 && ll <= stop {
-                    hit = true;
-                    is_stop = true;
-                    hit_px = if oo < stop { oo } else { stop };
-                } else if tp > 0.0 && hh >= tp {
-                    hit = true;
-                    is_stop = false;
-                    hit_px = if oo > tp { oo } else { tp };
-                }
-            } else if stop > 0.0 && hh >= stop {
-                hit = true;
-                is_stop = true;
-                hit_px = if oo > stop { oo } else { stop };
-            } else if tp > 0.0 && ll <= tp {
-                hit = true;
-                is_stop = false;
-                hit_px = if oo < tp { oo } else { tp };
-            }
-            if hit {
-                let (ex, gross) = if pos > 0 {
-                    let exv = if is_stop { hit_px * (1.0 - slip_frac) } else { hit_px };
-                    (exv, (exv - entry) * pos_size)
-                } else {
-                    let exv = if is_stop { hit_px * (1.0 + slip_frac) } else { hit_px };
-                    (exv, (entry - exv) * pos_size)
-                };
-                if !is_stop && partial_frac > 0.0 && !partial_done {
-                    let qty = pos_size * partial_frac;
-                    let fee_part = ex * qty * fee_frac;
-                    let entry_fee_part = entry_fee_rem * partial_frac;
-                    let p = gross * partial_frac - fee_part - entry_fee_part;
-                    cash += p;
-                    pnls[nt] = p;
-                    if record_trades {
-                        tr_entry[nt] = gu as i64;
-                        tr_exit[nt] = j as i64;
-                        tr_epx[nt] = entry;
-                        tr_xpx[nt] = ex;
-                        tr_side[nt] = pos;
-                        tr_reason[nt] = REASON_PARTIAL;
-                    }
-                    nt += 1;
-                    pos_size -= qty;
-                    entry_fee_rem -= entry_fee_part;
-                    partial_done = true;
-                    peak_px = if pos > 0 {
-                        entry + (peak_eq - cash + entry_fee_rem) / pos_size
+            loop {
+                if exit_pending {
+                    let oj2 = open[j];
+                    let (ex, gross) = if pos > 0 {
+                        let exv = oj2 * (1.0 - slip_frac);
+                        (exv, (exv - entry) * pos_size)
                     } else {
-                        entry - (peak_eq - cash + entry_fee_rem) / pos_size
+                        let exv = oj2 * (1.0 + slip_frac);
+                        (exv, (entry - exv) * pos_size)
                     };
-                    trough_px = if pos > 0 { f64::INFINITY } else { f64::NEG_INFINITY };
-                    if tp2_frac > 0.0 {
-                        tp = if pos > 0 { entry * (1.0 + tp2_frac) } else { entry * (1.0 - tp2_frac) };
-                    } else {
-                        tp = 0.0;
-                    }
-                } else {
                     let p = gross - ex * pos_size * fee_frac - entry_fee_rem;
                     cash += p;
                     pnls[nt] = p;
@@ -2119,48 +2257,203 @@ pub fn simulate_advanced_core(
                         tr_epx[nt] = entry;
                         tr_xpx[nt] = ex;
                         tr_side[nt] = pos;
-                        tr_reason[nt] = if is_stop { REASON_STOP } else { REASON_TP };
+                        tr_reason[nt] = REASON_SIGNAL;
                     }
                     nt += 1;
-                    pos = 0;
                     last_eq = cash;
-                    if cash >= peak_eq {
-                        peak_eq = cash;
-                        peak_bar = j as i64;
-                    } else {
-                        let dur = j as i64 - peak_bar;
-                        if dur > max_dur {
-                            max_dur = dur;
-                        }
-                        let dd = cash / peak_eq - 1.0;
-                        if dd < -max_dd_pct / 100.0 {
-                            max_dd_pct = -dd * 100.0;
-                        }
-                    }
-                    last_sample_eq = cash;
-                    had_sample = true;
                     if j as i64 == next_de && day_k < nd {
                         day_eq[day_k] = last_eq;
                         day_k += 1;
                         next_de = if day_k < nd { day_end[day_k] } else { n as i64 };
                     }
-                    i = if j == gu { j } else { j + 1 };
+                    let _ = pos;
+                    i = j;
                     break;
                 }
-            }
 
-            // mark-to-market close
-            let cj = close[j];
-            if pos > 0 {
-                if cj >= peak_px {
-                    peak_eq = cash + pos_size * (cj - entry) - entry_fee_rem;
+                if max_bars > 0 && (j as i64 - gu as i64) >= max_bars {
+                    let oj3 = open[j];
+                    let (ex, gross) = if pos > 0 {
+                        let exv = oj3 * (1.0 - slip_frac);
+                        (exv, (exv - entry) * pos_size)
+                    } else {
+                        let exv = oj3 * (1.0 + slip_frac);
+                        (exv, (entry - exv) * pos_size)
+                    };
+                    let p = gross - ex * pos_size * fee_frac - entry_fee_rem;
+                    cash += p;
+                    pnls[nt] = p;
+                    if record_trades {
+                        tr_entry[nt] = gu as i64;
+                        tr_exit[nt] = j as i64;
+                        tr_epx[nt] = entry;
+                        tr_xpx[nt] = ex;
+                        tr_side[nt] = pos;
+                        tr_reason[nt] = REASON_TIME;
+                    }
+                    nt += 1;
+                    last_eq = cash;
+                    if j as i64 == next_de && day_k < nd {
+                        day_eq[day_k] = last_eq;
+                        day_k += 1;
+                        next_de = if day_k < nd { day_end[day_k] } else { n as i64 };
+                    }
+                    let _ = pos;
+                    i = j;
+                    break;
+                }
+
+                let oo = open[j];
+                let hh = high[j];
+                let ll = low[j];
+                let mut hit = false;
+                let mut is_stop = false;
+                let mut hit_px = 0.0f64;
+                if pos > 0 {
+                    if stop > 0.0 && ll <= stop {
+                        hit = true;
+                        is_stop = true;
+                        hit_px = if oo < stop { oo } else { stop };
+                    } else if tp > 0.0 && hh >= tp {
+                        hit = true;
+                        is_stop = false;
+                        hit_px = if oo > tp { oo } else { tp };
+                    }
+                } else if stop > 0.0 && hh >= stop {
+                    hit = true;
+                    is_stop = true;
+                    hit_px = if oo > stop { oo } else { stop };
+                } else if tp > 0.0 && ll <= tp {
+                    hit = true;
+                    is_stop = false;
+                    hit_px = if oo < tp { oo } else { tp };
+                }
+                if hit {
+                    let (ex, gross) = if pos > 0 {
+                        let exv = if is_stop {
+                            hit_px * (1.0 - slip_frac)
+                        } else {
+                            hit_px
+                        };
+                        (exv, (exv - entry) * pos_size)
+                    } else {
+                        let exv = if is_stop {
+                            hit_px * (1.0 + slip_frac)
+                        } else {
+                            hit_px
+                        };
+                        (exv, (entry - exv) * pos_size)
+                    };
+                    if !is_stop && partial_frac > 0.0 && !partial_done {
+                        let qty = pos_size * partial_frac;
+                        let fee_part = ex * qty * fee_frac;
+                        let entry_fee_part = entry_fee_rem * partial_frac;
+                        let p = gross * partial_frac - fee_part - entry_fee_part;
+                        cash += p;
+                        pnls[nt] = p;
+                        if record_trades {
+                            tr_entry[nt] = gu as i64;
+                            tr_exit[nt] = j as i64;
+                            tr_epx[nt] = entry;
+                            tr_xpx[nt] = ex;
+                            tr_side[nt] = pos;
+                            tr_reason[nt] = REASON_PARTIAL;
+                        }
+                        nt += 1;
+                        pos_size -= qty;
+                        entry_fee_rem -= entry_fee_part;
+                        partial_done = true;
+                        peak_px = if pos > 0 {
+                            entry + (peak_eq - cash + entry_fee_rem) / pos_size
+                        } else {
+                            entry - (peak_eq - cash + entry_fee_rem) / pos_size
+                        };
+                        trough_px = if pos > 0 {
+                            f64::INFINITY
+                        } else {
+                            f64::NEG_INFINITY
+                        };
+                        if tp2_frac > 0.0 {
+                            tp = if pos > 0 {
+                                entry * (1.0 + tp2_frac)
+                            } else {
+                                entry * (1.0 - tp2_frac)
+                            };
+                        } else {
+                            tp = 0.0;
+                        }
+                    } else {
+                        let p = gross - ex * pos_size * fee_frac - entry_fee_rem;
+                        cash += p;
+                        pnls[nt] = p;
+                        if record_trades {
+                            tr_entry[nt] = gu as i64;
+                            tr_exit[nt] = j as i64;
+                            tr_epx[nt] = entry;
+                            tr_xpx[nt] = ex;
+                            tr_side[nt] = pos;
+                            tr_reason[nt] = if is_stop { REASON_STOP } else { REASON_TP };
+                        }
+                        nt += 1;
+                        last_eq = cash;
+                        if cash >= peak_eq {
+                            peak_eq = cash;
+                            peak_bar = j as i64;
+                        } else {
+                            let dur = j as i64 - peak_bar;
+                            if dur > max_dur {
+                                max_dur = dur;
+                            }
+                            let dd = cash / peak_eq - 1.0;
+                            if dd < -max_dd_pct / 100.0 {
+                                max_dd_pct = -dd * 100.0;
+                            }
+                        }
+                        last_sample_eq = cash;
+                        had_sample = true;
+                        if j as i64 == next_de && day_k < nd {
+                            day_eq[day_k] = last_eq;
+                            day_k += 1;
+                            next_de = if day_k < nd { day_end[day_k] } else { n as i64 };
+                        }
+                        i = if j == gu { j } else { j + 1 };
+                        break;
+                    }
+                }
+
+                // mark-to-market close
+                let cj = close[j];
+                if pos > 0 {
+                    if cj >= peak_px {
+                        peak_eq = cash + pos_size * (cj - entry) - entry_fee_rem;
+                        peak_px = cj;
+                        peak_bar = j as i64;
+                        trough_px = f64::INFINITY;
+                    } else {
+                        if cj < trough_px {
+                            trough_px = cj;
+                            let dd =
+                                (cash + pos_size * (cj - entry) - entry_fee_rem) / peak_eq - 1.0;
+                            if dd < -max_dd_pct / 100.0 {
+                                max_dd_pct = -dd * 100.0;
+                            }
+                        }
+                        let dur = j as i64 - peak_bar;
+                        if dur > max_dur {
+                            max_dur = dur;
+                        }
+                        last_sample_eq = cash + pos_size * (cj - entry) - entry_fee_rem;
+                        had_sample = true;
+                    }
+                } else if cj <= peak_px {
+                    peak_eq = cash + pos_size * (entry - cj) - entry_fee_rem;
                     peak_px = cj;
                     peak_bar = j as i64;
-                    trough_px = f64::INFINITY;
+                    trough_px = f64::NEG_INFINITY;
                 } else {
-                    if cj < trough_px {
+                    if cj > trough_px {
                         trough_px = cj;
-                        let dd = (cash + pos_size * (cj - entry) - entry_fee_rem) / peak_eq - 1.0;
+                        let dd = (cash + pos_size * (entry - cj) - entry_fee_rem) / peak_eq - 1.0;
                         if dd < -max_dd_pct / 100.0 {
                             max_dd_pct = -dd * 100.0;
                         }
@@ -2169,108 +2462,92 @@ pub fn simulate_advanced_core(
                     if dur > max_dur {
                         max_dur = dur;
                     }
-                    last_sample_eq = cash + pos_size * (cj - entry) - entry_fee_rem;
+                    last_sample_eq = cash + pos_size * (entry - cj) - entry_fee_rem;
                     had_sample = true;
                 }
-            } else if cj <= peak_px {
-                peak_eq = cash + pos_size * (entry - cj) - entry_fee_rem;
-                peak_px = cj;
-                peak_bar = j as i64;
-                trough_px = f64::NEG_INFINITY;
-            } else {
-                if cj > trough_px {
-                    trough_px = cj;
-                    let dd = (cash + pos_size * (entry - cj) - entry_fee_rem) / peak_eq - 1.0;
-                    if dd < -max_dd_pct / 100.0 {
-                        max_dd_pct = -dd * 100.0;
-                    }
+                if j as i64 == next_de && day_k < nd {
+                    last_eq = if pos > 0 {
+                        cash + pos_size * (cj - entry) - entry_fee_rem
+                    } else {
+                        cash + pos_size * (entry - cj) - entry_fee_rem
+                    };
+                    day_eq[day_k] = last_eq;
+                    day_k += 1;
+                    next_de = if day_k < nd { day_end[day_k] } else { n as i64 };
                 }
-                let dur = j as i64 - peak_bar;
-                if dur > max_dur {
-                    max_dur = dur;
-                }
-                last_sample_eq = cash + pos_size * (entry - cj) - entry_fee_rem;
-                had_sample = true;
-            }
-            if j as i64 == next_de && day_k < nd {
-                last_eq = if pos > 0 {
-                    cash + pos_size * (cj - entry) - entry_fee_rem
-                } else {
-                    cash + pos_size * (entry - cj) - entry_fee_rem
-                };
-                day_eq[day_k] = last_eq;
-                day_k += 1;
-                next_de = if day_k < nd { day_end[day_k] } else { n as i64 };
-            }
 
-            // exit signal at this close
-            if pos > 0 {
-                if xl_c == usize::MAX || xl_c < j {
-                    xl_c = next_set_bit(xl_bits, n, j);
-                }
-                if xl_c == j {
-                    exit_pending = true;
-                }
-            } else {
-                if xs_c == usize::MAX || xs_c < j {
-                    xs_c = next_set_bit(xs_bits, n, j);
-                }
-                if xs_c == j {
-                    exit_pending = true;
-                }
-            }
-
-            if trail_frac > 0.0 {
+                // exit signal at this close
                 if pos > 0 {
-                    if hh > best_px {
-                        best_px = hh;
+                    if xl_c == usize::MAX || xl_c < j {
+                        xl_c = next_set_bit(xl_bits, n, j);
                     }
-                    let ns = best_px * (1.0 - trail_frac);
-                    if stop <= 0.0 || ns > stop {
-                        stop = ns;
+                    if xl_c == j {
+                        exit_pending = true;
                     }
                 } else {
-                    if ll < best_px {
-                        best_px = ll;
+                    if xs_c == usize::MAX || xs_c < j {
+                        xs_c = next_set_bit(xs_bits, n, j);
                     }
-                    let ns = best_px * (1.0 + trail_frac);
-                    if stop <= 0.0 || ns < stop {
-                        stop = ns;
+                    if xs_c == j {
+                        exit_pending = true;
                     }
                 }
-            }
-            if be_trigger_frac > 0.0 {
-                if pos > 0 {
-                    if hh >= entry * (1.0 + be_trigger_frac) && (stop <= 0.0 || stop < entry) {
+
+                if trail_frac > 0.0 {
+                    if pos > 0 {
+                        if hh > best_px {
+                            best_px = hh;
+                        }
+                        let ns = best_px * (1.0 - trail_frac);
+                        if stop <= 0.0 || ns > stop {
+                            stop = ns;
+                        }
+                    } else {
+                        if ll < best_px {
+                            best_px = ll;
+                        }
+                        let ns = best_px * (1.0 + trail_frac);
+                        if stop <= 0.0 || ns < stop {
+                            stop = ns;
+                        }
+                    }
+                }
+                if be_trigger_frac > 0.0 {
+                    if pos > 0 {
+                        if hh >= entry * (1.0 + be_trigger_frac) && (stop <= 0.0 || stop < entry) {
+                            stop = entry;
+                        }
+                    } else if ll <= entry * (1.0 - be_trigger_frac) && (stop <= 0.0 || stop > entry)
+                    {
                         stop = entry;
                     }
-                } else if ll <= entry * (1.0 - be_trigger_frac) && (stop <= 0.0 || stop > entry) {
-                    stop = entry;
+                }
+
+                j += 1;
+                if j >= n {
+                    let cj2 = close[n - 1];
+                    let gross = if pos > 0 {
+                        (cj2 - entry) * pos_size
+                    } else {
+                        (entry - cj2) * pos_size
+                    };
+                    let p = gross - cj2 * pos_size * fee_frac;
+                    pnls[nt] = p;
+                    if record_trades {
+                        tr_entry[nt] = gu as i64;
+                        tr_exit[nt] = (n - 1) as i64;
+                        tr_epx[nt] = entry;
+                        tr_xpx[nt] = cj2;
+                        tr_side[nt] = pos;
+                        tr_reason[nt] = REASON_END;
+                    }
+                    nt += 1;
+                    cash += p;
+                    finished = true;
+                    break;
                 }
             }
-
-            j += 1;
-            if j >= n {
-                let cj2 = close[n - 1];
-                let gross = if pos > 0 { (cj2 - entry) * pos_size } else { (entry - cj2) * pos_size };
-                let p = gross - cj2 * pos_size * fee_frac;
-                pnls[nt] = p;
-                if record_trades {
-                    tr_entry[nt] = gu as i64;
-                    tr_exit[nt] = (n - 1) as i64;
-                    tr_epx[nt] = entry;
-                    tr_xpx[nt] = cj2;
-                    tr_side[nt] = pos;
-                    tr_reason[nt] = REASON_END;
-                }
-                nt += 1;
-                cash += p;
-                finished = true;
-                break;
-            }
         }
-        }
-
     }
 
     while day_k < nd {
@@ -2283,7 +2560,11 @@ pub fn simulate_advanced_core(
             max_dur = dur_end;
         }
     }
-    AdvResult { n_trades: nt, max_dd_pct, max_dur }
+    AdvResult {
+        n_trades: nt,
+        max_dd_pct,
+        max_dur,
+    }
 }
 
 #[no_mangle]
@@ -2332,19 +2613,39 @@ pub unsafe extern "C" fn kbt_simulate_advanced(
 ) {
     let cap = if max_trades > 0 { max_trades } else { 1 };
     let r = simulate_advanced_core(
-        slice_f64(open, n), slice_f64(high, n), slice_f64(low, n), slice_f64(close, n),
-        slice_u64(long_bits, n_words), slice_u64(short_bits, n_words),
-        slice_u64(xl_bits, n_words), slice_u64(xs_bits, n_words),
+        slice_f64(open, n),
+        slice_f64(high, n),
+        slice_f64(low, n),
+        slice_f64(close, n),
+        slice_u64(long_bits, n_words),
+        slice_u64(short_bits, n_words),
+        slice_u64(xl_bits, n_words),
+        slice_u64(xs_bits, n_words),
         slice_i64(day_end, nd),
-        contracts, sl_stop, tp_stop, fee_frac, slip_frac, init_cash,
-        trail_frac, be_trigger_frac, max_bars, sizing_mode, size_value,
-        entry_order_type, entry_offset_frac, entry_ttl, partial_frac, tp2_frac,
+        contracts,
+        sl_stop,
+        tp_stop,
+        fee_frac,
+        slip_frac,
+        init_cash,
+        trail_frac,
+        be_trigger_frac,
+        max_bars,
+        sizing_mode,
+        size_value,
+        entry_order_type,
+        entry_offset_frac,
+        entry_ttl,
+        partial_frac,
+        tp2_frac,
         record_trades != 0,
         None,
-        slice_mut_f64(out_day_eq, nd), slice_mut_f64(out_pnls, cap),
+        slice_mut_f64(out_day_eq, nd),
+        slice_mut_f64(out_pnls, cap),
         std::slice::from_raw_parts_mut(out_entry, cap),
         std::slice::from_raw_parts_mut(out_exit, cap),
-        slice_mut_f64(out_epx, cap), slice_mut_f64(out_xpx, cap),
+        slice_mut_f64(out_epx, cap),
+        slice_mut_f64(out_xpx, cap),
         std::slice::from_raw_parts_mut(out_side, cap),
         std::slice::from_raw_parts_mut(out_reason, cap),
     );
@@ -2356,11 +2657,19 @@ pub unsafe extern "C" fn kbt_simulate_advanced(
 /// Per-block high max / low min summaries with NumPy-compatible NaN propagation.
 #[no_mangle]
 pub unsafe extern "C" fn kbt_prepare_blocks(
-    high: *const f64, low: *const f64, n: usize, block_size: usize,
-    out_hi: *mut f64, out_lo: *mut f64,
+    high: *const f64,
+    low: *const f64,
+    n: usize,
+    block_size: usize,
+    out_hi: *mut f64,
+    out_lo: *mut f64,
 ) -> i32 {
-    if block_size < 1 { return 1; }
-    if n == 0 { return 0; }
+    if block_size < 1 {
+        return 1;
+    }
+    if n == 0 {
+        return 0;
+    }
     let h = slice_f64(high, n);
     let l = slice_f64(low, n);
     let nb = (n + block_size - 1) / block_size;
@@ -2371,9 +2680,17 @@ pub unsafe extern "C" fn kbt_prepare_blocks(
         let mut lm = l[s0];
         for i in (s0 + 1)..e {
             let hv = h[i];
-            if hv.is_nan() || hm.is_nan() { hm = f64::NAN; } else if hv > hm { hm = hv; }
+            if hv.is_nan() || hm.is_nan() {
+                hm = f64::NAN;
+            } else if hv > hm {
+                hm = hv;
+            }
             let lv = l[i];
-            if lv.is_nan() || lm.is_nan() { lm = f64::NAN; } else if lv < lm { lm = lv; }
+            if lv.is_nan() || lm.is_nan() {
+                lm = f64::NAN;
+            } else if lv < lm {
+                lm = lv;
+            }
         }
         *out_hi.add(b) = hm;
         *out_lo.add(b) = lm;
@@ -2403,7 +2720,9 @@ unsafe fn pack_bits_avx2(m: &[u8], words: &mut [u64]) {
         } else {
             let mut word = 0u64;
             for i in base..base + 64 {
-                if i < n && m[i] != 0 { word |= 1u64 << (i - base); }
+                if i < n && m[i] != 0 {
+                    word |= 1u64 << (i - base);
+                }
             }
             words[w] = word;
         }
@@ -2414,9 +2733,15 @@ unsafe fn pack_bits_avx2(m: &[u8], words: &mut [u64]) {
 #[no_mangle]
 pub unsafe extern "C" fn kbt_pack_bits(mask: *const u8, n: usize, out: *mut u64) {
     let nw = (n + 63) / 64;
-    let words = if nw > 0 { std::slice::from_raw_parts_mut(out, nw) } else { &mut [] };
+    let words = if nw > 0 {
+        std::slice::from_raw_parts_mut(out, nw)
+    } else {
+        &mut []
+    };
     if n == 0 || mask.is_null() {
-        for w in words.iter_mut() { *w = 0; }
+        for w in words.iter_mut() {
+            *w = 0;
+        }
         return;
     }
     let m = std::slice::from_raw_parts(mask, n);
@@ -2425,9 +2750,13 @@ pub unsafe extern "C" fn kbt_pack_bits(mask: *const u8, n: usize, out: *mut u64)
         pack_bits_avx2(m, words);
         return;
     }
-    for w in words.iter_mut() { *w = 0; }
+    for w in words.iter_mut() {
+        *w = 0;
+    }
     for i in 0..n {
-        if m[i] != 0 { words[i >> 6] |= 1u64 << (i & 63); }
+        if m[i] != 0 {
+            words[i >> 6] |= 1u64 << (i & 63);
+        }
     }
 }
 
@@ -2435,9 +2764,17 @@ pub unsafe extern "C" fn kbt_pack_bits(mask: *const u8, n: usize, out: *mut u64)
 #[no_mangle]
 pub unsafe extern "C" fn kbt_bits_from_indices(idx: *const i64, m: usize, n: usize, out: *mut u64) {
     let nw = (n + 63) / 64;
-    let words = if nw > 0 { std::slice::from_raw_parts_mut(out, nw) } else { &mut [] };
-    for w in words.iter_mut() { *w = 0; }
-    if m == 0 || idx.is_null() || n == 0 { return; }
+    let words = if nw > 0 {
+        std::slice::from_raw_parts_mut(out, nw)
+    } else {
+        &mut []
+    };
+    for w in words.iter_mut() {
+        *w = 0;
+    }
+    if m == 0 || idx.is_null() || n == 0 {
+        return;
+    }
     let a = std::slice::from_raw_parts(idx, m);
     for &v in a {
         if v >= 0 && (v as usize) < n {
@@ -2447,14 +2784,19 @@ pub unsafe extern "C" fn kbt_bits_from_indices(idx: *const i64, m: usize, n: usi
     }
 }
 
-
 /// Batched symmetric bitsets for several thresholds (f64 feature).
 #[no_mangle]
 pub unsafe extern "C" fn kbt_bitsets_symmetric_f64(
-    feature: *const f64, n: usize, thresholds: *const f64, m: usize,
-    out_long: *mut u64, out_short: *mut u64,
+    feature: *const f64,
+    n: usize,
+    thresholds: *const f64,
+    m: usize,
+    out_long: *mut u64,
+    out_short: *mut u64,
 ) {
-    if n == 0 || m == 0 { return; }
+    if n == 0 || m == 0 {
+        return;
+    }
     let nw = (n + 63) / 64;
     let f = slice_f64(feature, n);
     let thrs = slice_f64(thresholds, m);
@@ -2466,10 +2808,16 @@ pub unsafe extern "C" fn kbt_bitsets_symmetric_f64(
 /// Batched symmetric bitsets for several thresholds (f32 feature).
 #[no_mangle]
 pub unsafe extern "C" fn kbt_bitsets_symmetric_f32(
-    feature: *const f32, n: usize, thresholds: *const f64, m: usize,
-    out_long: *mut u64, out_short: *mut u64,
+    feature: *const f32,
+    n: usize,
+    thresholds: *const f64,
+    m: usize,
+    out_long: *mut u64,
+    out_short: *mut u64,
 ) {
-    if n == 0 || m == 0 { return; }
+    if n == 0 || m == 0 {
+        return;
+    }
     let nw = (n + 63) / 64;
     let f = std::slice::from_raw_parts(feature, n);
     let thrs = slice_f64(thresholds, m);
@@ -2482,8 +2830,13 @@ pub unsafe extern "C" fn kbt_bitsets_symmetric_f32(
 /// op: 0 = gt, 1 = lt, 2 = symmetric. `counts` receives [len_a, len_b].
 #[no_mangle]
 pub unsafe extern "C" fn kbt_scan_indices_f64(
-    feature: *const f64, n: usize, thr: f64, op: i32,
-    out_a: *mut i64, out_b: *mut i64, counts: *mut i64,
+    feature: *const f64,
+    n: usize,
+    thr: f64,
+    op: i32,
+    out_a: *mut i64,
+    out_b: *mut i64,
+    counts: *mut i64,
 ) {
     let f = slice_f64(feature, n);
     let a = std::slice::from_raw_parts_mut(out_a, n.max(1));
@@ -2491,16 +2844,35 @@ pub unsafe extern "C" fn kbt_scan_indices_f64(
     let mut ka = 0usize;
     let mut kb = 0usize;
     match op {
-        0 => for i in 0..n { if f[i] > thr { a[ka] = i as i64; ka += 1; } },
-        1 => for i in 0..n { if f[i] < thr { a[ka] = i as i64; ka += 1; } },
+        0 => {
+            for i in 0..n {
+                if f[i] > thr {
+                    a[ka] = i as i64;
+                    ka += 1;
+                }
+            }
+        }
+        1 => {
+            for i in 0..n {
+                if f[i] < thr {
+                    a[ka] = i as i64;
+                    ka += 1;
+                }
+            }
+        }
         _ => {
             let neg = -thr;
             for i in 0..n {
                 let v = f[i];
                 let gt = v > thr;
                 let lt = v < neg;
-                if gt && !lt { a[ka] = i as i64; ka += 1; }
-                else if lt && !gt { b[kb] = i as i64; kb += 1; }
+                if gt && !lt {
+                    a[ka] = i as i64;
+                    ka += 1;
+                } else if lt && !gt {
+                    b[kb] = i as i64;
+                    kb += 1;
+                }
             }
         }
     }
@@ -2511,8 +2883,13 @@ pub unsafe extern "C" fn kbt_scan_indices_f64(
 
 #[no_mangle]
 pub unsafe extern "C" fn kbt_scan_indices_f32(
-    feature: *const f32, n: usize, thr: f64, op: i32,
-    out_a: *mut i64, out_b: *mut i64, counts: *mut i64,
+    feature: *const f32,
+    n: usize,
+    thr: f64,
+    op: i32,
+    out_a: *mut i64,
+    out_b: *mut i64,
+    counts: *mut i64,
 ) {
     let f = std::slice::from_raw_parts(feature, n);
     let a = std::slice::from_raw_parts_mut(out_a, n.max(1));
@@ -2522,15 +2899,34 @@ pub unsafe extern "C" fn kbt_scan_indices_f32(
     let mut ka = 0usize;
     let mut kb = 0usize;
     match op {
-        0 => for i in 0..n { if f[i] > thr32 { a[ka] = i as i64; ka += 1; } },
-        1 => for i in 0..n { if f[i] < thr32 { a[ka] = i as i64; ka += 1; } },
+        0 => {
+            for i in 0..n {
+                if f[i] > thr32 {
+                    a[ka] = i as i64;
+                    ka += 1;
+                }
+            }
+        }
+        1 => {
+            for i in 0..n {
+                if f[i] < thr32 {
+                    a[ka] = i as i64;
+                    ka += 1;
+                }
+            }
+        }
         _ => {
             for i in 0..n {
                 let v = f[i];
                 let gt = v > thr32;
                 let lt = v < neg32;
-                if gt && !lt { a[ka] = i as i64; ka += 1; }
-                else if lt && !gt { b[kb] = i as i64; kb += 1; }
+                if gt && !lt {
+                    a[ka] = i as i64;
+                    ka += 1;
+                } else if lt && !gt {
+                    b[kb] = i as i64;
+                    kb += 1;
+                }
             }
         }
     }
@@ -2543,8 +2939,15 @@ pub unsafe extern "C" fn kbt_scan_indices_f32(
 /// exits copied as indices. `counts` receives 4 counts.
 #[no_mangle]
 pub unsafe extern "C" fn kbt_prepare_signal_indices(
-    le: *const u8, lx: *const u8, se: *const u8, sx: *const u8, n: usize,
-    out_el: *mut i64, out_es: *mut i64, out_xl: *mut i64, out_xs: *mut i64,
+    le: *const u8,
+    lx: *const u8,
+    se: *const u8,
+    sx: *const u8,
+    n: usize,
+    out_el: *mut i64,
+    out_es: *mut i64,
+    out_xl: *mut i64,
+    out_xs: *mut i64,
     counts: *mut i64,
 ) {
     let s_le = std::slice::from_raw_parts(le, n);
@@ -2556,23 +2959,45 @@ pub unsafe extern "C" fn kbt_prepare_signal_indices(
     let es = std::slice::from_raw_parts_mut(out_es, cap);
     let xl = std::slice::from_raw_parts_mut(out_xl, cap);
     let xs = std::slice::from_raw_parts_mut(out_xs, cap);
-    let mut ce = 0usize; let mut cs = 0usize; let mut cl = 0usize; let mut cx = 0usize;
+    let mut ce = 0usize;
+    let mut cs = 0usize;
+    let mut cl = 0usize;
+    let mut cx = 0usize;
     for i in 0..n {
-        if s_le[i] != 0 && s_se[i] == 0 { el[ce] = i as i64; ce += 1; }
-        if s_se[i] != 0 && s_le[i] == 0 { es[cs] = i as i64; cs += 1; }
-        if s_lx[i] != 0 { xl[cl] = i as i64; cl += 1; }
-        if s_sx[i] != 0 { xs[cx] = i as i64; cx += 1; }
+        if s_le[i] != 0 && s_se[i] == 0 {
+            el[ce] = i as i64;
+            ce += 1;
+        }
+        if s_se[i] != 0 && s_le[i] == 0 {
+            es[cs] = i as i64;
+            cs += 1;
+        }
+        if s_lx[i] != 0 {
+            xl[cl] = i as i64;
+            cl += 1;
+        }
+        if s_sx[i] != 0 {
+            xs[cx] = i as i64;
+            cx += 1;
+        }
     }
     let c = std::slice::from_raw_parts_mut(counts, 4);
-    c[0] = ce as i64; c[1] = cs as i64; c[2] = cl as i64; c[3] = cx as i64;
+    c[0] = ce as i64;
+    c[1] = cs as i64;
+    c[2] = cl as i64;
+    c[3] = cx as i64;
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn kbt_count_bits(bits: *const u64, n_words: usize) -> u64 {
-    if n_words == 0 || bits.is_null() { return 0; }
-    slice_u64(bits, n_words).iter().map(|w| w.count_ones() as u64).sum()
+    if n_words == 0 || bits.is_null() {
+        return 0;
+    }
+    slice_u64(bits, n_words)
+        .iter()
+        .map(|w| w.count_ones() as u64)
+        .sum()
 }
-
 
 /// Emit set-bit indices from a 64-bit word into exact output buffer.
 #[inline(always)]
@@ -2623,11 +3048,24 @@ unsafe fn scan_indices_count_avx_f64(f: &[f64], thr: f64, op: i32) -> (usize, us
     for i in full..n {
         let v = f[i];
         match op {
-            0 => if v > thr { ca += 1; },
-            1 => if v < thr { ca += 1; },
+            0 => {
+                if v > thr {
+                    ca += 1;
+                }
+            }
+            1 => {
+                if v < thr {
+                    ca += 1;
+                }
+            }
             _ => {
-                let gt = v > thr; let lt = v < neg;
-                if gt && !lt { ca += 1; } else if lt && !gt { cb += 1; }
+                let gt = v > thr;
+                let lt = v < neg;
+                if gt && !lt {
+                    ca += 1;
+                } else if lt && !gt {
+                    cb += 1;
+                }
             }
         }
     }
@@ -2636,7 +3074,13 @@ unsafe fn scan_indices_count_avx_f64(f: &[f64], thr: f64, op: i32) -> (usize, us
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn scan_indices_fill_avx_f64(f: &[f64], thr: f64, op: i32, out_a: *mut i64, out_b: *mut i64) {
+unsafe fn scan_indices_fill_avx_f64(
+    f: &[f64],
+    thr: f64,
+    op: i32,
+    out_a: *mut i64,
+    out_b: *mut i64,
+) {
     use std::arch::x86_64::*;
     let n = f.len();
     let vthr = _mm256_set1_pd(thr);
@@ -2665,19 +3109,37 @@ unsafe fn scan_indices_fill_avx_f64(f: &[f64], thr: f64, op: i32, out_a: *mut i6
             }
         }
         emit_word(aw, base, out_a, &mut ka);
-        if op == 2 { emit_word(bw, base, out_b, &mut kb); }
+        if op == 2 {
+            emit_word(bw, base, out_b, &mut kb);
+        }
         base += 64;
     }
     let neg = -thr;
     for i in full..n {
         let v = f[i];
         match op {
-            0 => if v > thr { *out_a.add(ka) = i as i64; ka += 1; },
-            1 => if v < thr { *out_a.add(ka) = i as i64; ka += 1; },
+            0 => {
+                if v > thr {
+                    *out_a.add(ka) = i as i64;
+                    ka += 1;
+                }
+            }
+            1 => {
+                if v < thr {
+                    *out_a.add(ka) = i as i64;
+                    ka += 1;
+                }
+            }
             _ => {
-                let gt = v > thr; let lt = v < neg;
-                if gt && !lt { *out_a.add(ka) = i as i64; ka += 1; }
-                else if lt && !gt { *out_b.add(kb) = i as i64; kb += 1; }
+                let gt = v > thr;
+                let lt = v < neg;
+                if gt && !lt {
+                    *out_a.add(ka) = i as i64;
+                    ka += 1;
+                } else if lt && !gt {
+                    *out_b.add(kb) = i as i64;
+                    kb += 1;
+                }
             }
         }
     }
@@ -2722,11 +3184,24 @@ unsafe fn scan_indices_count_avx_f32(f: &[f32], thr: f64, op: i32) -> (usize, us
     for i in full..n {
         let v = f[i];
         match op {
-            0 => if v > thr32 { ca += 1; },
-            1 => if v < thr32 { ca += 1; },
+            0 => {
+                if v > thr32 {
+                    ca += 1;
+                }
+            }
+            1 => {
+                if v < thr32 {
+                    ca += 1;
+                }
+            }
             _ => {
-                let gt = v > thr32; let lt = v < neg32;
-                if gt && !lt { ca += 1; } else if lt && !gt { cb += 1; }
+                let gt = v > thr32;
+                let lt = v < neg32;
+                if gt && !lt {
+                    ca += 1;
+                } else if lt && !gt {
+                    cb += 1;
+                }
             }
         }
     }
@@ -2735,7 +3210,13 @@ unsafe fn scan_indices_count_avx_f32(f: &[f32], thr: f64, op: i32) -> (usize, us
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn scan_indices_fill_avx_f32(f: &[f32], thr: f64, op: i32, out_a: *mut i64, out_b: *mut i64) {
+unsafe fn scan_indices_fill_avx_f32(
+    f: &[f32],
+    thr: f64,
+    op: i32,
+    out_a: *mut i64,
+    out_b: *mut i64,
+) {
     use std::arch::x86_64::*;
     let n = f.len();
     let thr32 = thr as f32;
@@ -2766,18 +3247,36 @@ unsafe fn scan_indices_fill_avx_f32(f: &[f32], thr: f64, op: i32, out_a: *mut i6
             }
         }
         emit_word(aw, base, out_a, &mut ka);
-        if op == 2 { emit_word(bw, base, out_b, &mut kb); }
+        if op == 2 {
+            emit_word(bw, base, out_b, &mut kb);
+        }
         base += 64;
     }
     for i in full..n {
         let v = f[i];
         match op {
-            0 => if v > thr32 { *out_a.add(ka) = i as i64; ka += 1; },
-            1 => if v < thr32 { *out_a.add(ka) = i as i64; ka += 1; },
+            0 => {
+                if v > thr32 {
+                    *out_a.add(ka) = i as i64;
+                    ka += 1;
+                }
+            }
+            1 => {
+                if v < thr32 {
+                    *out_a.add(ka) = i as i64;
+                    ka += 1;
+                }
+            }
             _ => {
-                let gt = v > thr32; let lt = v < neg32;
-                if gt && !lt { *out_a.add(ka) = i as i64; ka += 1; }
-                else if lt && !gt { *out_b.add(kb) = i as i64; kb += 1; }
+                let gt = v > thr32;
+                let lt = v < neg32;
+                if gt && !lt {
+                    *out_a.add(ka) = i as i64;
+                    ka += 1;
+                } else if lt && !gt {
+                    *out_b.add(kb) = i as i64;
+                    kb += 1;
+                }
             }
         }
     }
@@ -2786,7 +3285,11 @@ unsafe fn scan_indices_fill_avx_f32(f: &[f32], thr: f64, op: i32, out_a: *mut i6
 /// Count-only pass for dense index scans (op: 0=gt, 1=lt, 2=symmetric).
 #[no_mangle]
 pub unsafe extern "C" fn kbt_scan_indices_count_f64(
-    feature: *const f64, n: usize, thr: f64, op: i32, counts: *mut i64,
+    feature: *const f64,
+    n: usize,
+    thr: f64,
+    op: i32,
+    counts: *mut i64,
 ) {
     let f = slice_f64(feature, n);
     let (ka, kb) = {
@@ -2794,15 +3297,34 @@ pub unsafe extern "C" fn kbt_scan_indices_count_f64(
         if avx2_available() {
             scan_indices_count_avx_f64(f, thr, op)
         } else {
-            let mut ca = 0usize; let mut cb = 0usize;
+            let mut ca = 0usize;
+            let mut cb = 0usize;
             match op {
-                0 => for i in 0..n { if f[i] > thr { ca += 1; } },
-                1 => for i in 0..n { if f[i] < thr { ca += 1; } },
+                0 => {
+                    for i in 0..n {
+                        if f[i] > thr {
+                            ca += 1;
+                        }
+                    }
+                }
+                1 => {
+                    for i in 0..n {
+                        if f[i] < thr {
+                            ca += 1;
+                        }
+                    }
+                }
                 _ => {
                     let neg = -thr;
                     for i in 0..n {
-                        let v = f[i]; let gt = v > thr; let lt = v < neg;
-                        if gt && !lt { ca += 1; } else if lt && !gt { cb += 1; }
+                        let v = f[i];
+                        let gt = v > thr;
+                        let lt = v < neg;
+                        if gt && !lt {
+                            ca += 1;
+                        } else if lt && !gt {
+                            cb += 1;
+                        }
                     }
                 }
             }
@@ -2810,15 +3332,34 @@ pub unsafe extern "C" fn kbt_scan_indices_count_f64(
         }
         #[cfg(not(target_arch = "x86_64"))]
         {
-            let mut ca = 0usize; let mut cb = 0usize;
+            let mut ca = 0usize;
+            let mut cb = 0usize;
             match op {
-                0 => for i in 0..n { if f[i] > thr { ca += 1; } },
-                1 => for i in 0..n { if f[i] < thr { ca += 1; } },
+                0 => {
+                    for i in 0..n {
+                        if f[i] > thr {
+                            ca += 1;
+                        }
+                    }
+                }
+                1 => {
+                    for i in 0..n {
+                        if f[i] < thr {
+                            ca += 1;
+                        }
+                    }
+                }
                 _ => {
                     let neg = -thr;
                     for i in 0..n {
-                        let v = f[i]; let gt = v > thr; let lt = v < neg;
-                        if gt && !lt { ca += 1; } else if lt && !gt { cb += 1; }
+                        let v = f[i];
+                        let gt = v > thr;
+                        let lt = v < neg;
+                        if gt && !lt {
+                            ca += 1;
+                        } else if lt && !gt {
+                            cb += 1;
+                        }
                     }
                 }
             }
@@ -2826,12 +3367,17 @@ pub unsafe extern "C" fn kbt_scan_indices_count_f64(
         }
     };
     let c = std::slice::from_raw_parts_mut(counts, 2);
-    c[0] = ka as i64; c[1] = kb as i64;
+    c[0] = ka as i64;
+    c[1] = kb as i64;
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn kbt_scan_indices_count_f32(
-    feature: *const f32, n: usize, thr: f64, op: i32, counts: *mut i64,
+    feature: *const f32,
+    n: usize,
+    thr: f64,
+    op: i32,
+    counts: *mut i64,
 ) {
     let f = std::slice::from_raw_parts(feature, n);
     let (ka, kb) = {
@@ -2839,15 +3385,35 @@ pub unsafe extern "C" fn kbt_scan_indices_count_f32(
         if avx2_available() {
             scan_indices_count_avx_f32(f, thr, op)
         } else {
-            let thr32 = thr as f32; let neg32 = (-thr) as f32;
-            let mut ca = 0usize; let mut cb = 0usize;
+            let thr32 = thr as f32;
+            let neg32 = (-thr) as f32;
+            let mut ca = 0usize;
+            let mut cb = 0usize;
             match op {
-                0 => for i in 0..n { if f[i] > thr32 { ca += 1; } },
-                1 => for i in 0..n { if f[i] < thr32 { ca += 1; } },
+                0 => {
+                    for i in 0..n {
+                        if f[i] > thr32 {
+                            ca += 1;
+                        }
+                    }
+                }
+                1 => {
+                    for i in 0..n {
+                        if f[i] < thr32 {
+                            ca += 1;
+                        }
+                    }
+                }
                 _ => {
                     for i in 0..n {
-                        let v = f[i]; let gt = v > thr32; let lt = v < neg32;
-                        if gt && !lt { ca += 1; } else if lt && !gt { cb += 1; }
+                        let v = f[i];
+                        let gt = v > thr32;
+                        let lt = v < neg32;
+                        if gt && !lt {
+                            ca += 1;
+                        } else if lt && !gt {
+                            cb += 1;
+                        }
                     }
                 }
             }
@@ -2855,15 +3421,35 @@ pub unsafe extern "C" fn kbt_scan_indices_count_f32(
         }
         #[cfg(not(target_arch = "x86_64"))]
         {
-            let thr32 = thr as f32; let neg32 = (-thr) as f32;
-            let mut ca = 0usize; let mut cb = 0usize;
+            let thr32 = thr as f32;
+            let neg32 = (-thr) as f32;
+            let mut ca = 0usize;
+            let mut cb = 0usize;
             match op {
-                0 => for i in 0..n { if f[i] > thr32 { ca += 1; } },
-                1 => for i in 0..n { if f[i] < thr32 { ca += 1; } },
+                0 => {
+                    for i in 0..n {
+                        if f[i] > thr32 {
+                            ca += 1;
+                        }
+                    }
+                }
+                1 => {
+                    for i in 0..n {
+                        if f[i] < thr32 {
+                            ca += 1;
+                        }
+                    }
+                }
                 _ => {
                     for i in 0..n {
-                        let v = f[i]; let gt = v > thr32; let lt = v < neg32;
-                        if gt && !lt { ca += 1; } else if lt && !gt { cb += 1; }
+                        let v = f[i];
+                        let gt = v > thr32;
+                        let lt = v < neg32;
+                        if gt && !lt {
+                            ca += 1;
+                        } else if lt && !gt {
+                            cb += 1;
+                        }
                     }
                 }
             }
@@ -2871,13 +3457,19 @@ pub unsafe extern "C" fn kbt_scan_indices_count_f32(
         }
     };
     let c = std::slice::from_raw_parts_mut(counts, 2);
-    c[0] = ka as i64; c[1] = kb as i64;
+    c[0] = ka as i64;
+    c[1] = kb as i64;
 }
 
 /// Fill pre-sized exact output buffers after a count pass.
 #[no_mangle]
 pub unsafe extern "C" fn kbt_scan_indices_fill_f64(
-    feature: *const f64, n: usize, thr: f64, op: i32, out_a: *mut i64, out_b: *mut i64,
+    feature: *const f64,
+    n: usize,
+    thr: f64,
+    op: i32,
+    out_a: *mut i64,
+    out_b: *mut i64,
 ) {
     let f = slice_f64(feature, n);
     #[cfg(target_arch = "x86_64")]
@@ -2885,16 +3477,38 @@ pub unsafe extern "C" fn kbt_scan_indices_fill_f64(
         scan_indices_fill_avx_f64(f, thr, op, out_a, out_b);
         return;
     }
-    let mut ka = 0usize; let mut kb = 0usize;
+    let mut ka = 0usize;
+    let mut kb = 0usize;
     match op {
-        0 => for i in 0..n { if f[i] > thr { *out_a.add(ka) = i as i64; ka += 1; } },
-        1 => for i in 0..n { if f[i] < thr { *out_a.add(ka) = i as i64; ka += 1; } },
+        0 => {
+            for i in 0..n {
+                if f[i] > thr {
+                    *out_a.add(ka) = i as i64;
+                    ka += 1;
+                }
+            }
+        }
+        1 => {
+            for i in 0..n {
+                if f[i] < thr {
+                    *out_a.add(ka) = i as i64;
+                    ka += 1;
+                }
+            }
+        }
         _ => {
             let neg = -thr;
             for i in 0..n {
-                let v = f[i]; let gt = v > thr; let lt = v < neg;
-                if gt && !lt { *out_a.add(ka) = i as i64; ka += 1; }
-                else if lt && !gt { *out_b.add(kb) = i as i64; kb += 1; }
+                let v = f[i];
+                let gt = v > thr;
+                let lt = v < neg;
+                if gt && !lt {
+                    *out_a.add(ka) = i as i64;
+                    ka += 1;
+                } else if lt && !gt {
+                    *out_b.add(kb) = i as i64;
+                    kb += 1;
+                }
             }
         }
     }
@@ -2902,7 +3516,12 @@ pub unsafe extern "C" fn kbt_scan_indices_fill_f64(
 
 #[no_mangle]
 pub unsafe extern "C" fn kbt_scan_indices_fill_f32(
-    feature: *const f32, n: usize, thr: f64, op: i32, out_a: *mut i64, out_b: *mut i64,
+    feature: *const f32,
+    n: usize,
+    thr: f64,
+    op: i32,
+    out_a: *mut i64,
+    out_b: *mut i64,
 ) {
     let f = std::slice::from_raw_parts(feature, n);
     #[cfg(target_arch = "x86_64")]
@@ -2910,16 +3529,39 @@ pub unsafe extern "C" fn kbt_scan_indices_fill_f32(
         scan_indices_fill_avx_f32(f, thr, op, out_a, out_b);
         return;
     }
-    let thr32 = thr as f32; let neg32 = (-thr) as f32;
-    let mut ka = 0usize; let mut kb = 0usize;
+    let thr32 = thr as f32;
+    let neg32 = (-thr) as f32;
+    let mut ka = 0usize;
+    let mut kb = 0usize;
     match op {
-        0 => for i in 0..n { if f[i] > thr32 { *out_a.add(ka) = i as i64; ka += 1; } },
-        1 => for i in 0..n { if f[i] < thr32 { *out_a.add(ka) = i as i64; ka += 1; } },
+        0 => {
+            for i in 0..n {
+                if f[i] > thr32 {
+                    *out_a.add(ka) = i as i64;
+                    ka += 1;
+                }
+            }
+        }
+        1 => {
+            for i in 0..n {
+                if f[i] < thr32 {
+                    *out_a.add(ka) = i as i64;
+                    ka += 1;
+                }
+            }
+        }
         _ => {
             for i in 0..n {
-                let v = f[i]; let gt = v > thr32; let lt = v < neg32;
-                if gt && !lt { *out_a.add(ka) = i as i64; ka += 1; }
-                else if lt && !gt { *out_b.add(kb) = i as i64; kb += 1; }
+                let v = f[i];
+                let gt = v > thr32;
+                let lt = v < neg32;
+                if gt && !lt {
+                    *out_a.add(ka) = i as i64;
+                    ka += 1;
+                } else if lt && !gt {
+                    *out_b.add(kb) = i as i64;
+                    kb += 1;
+                }
             }
         }
     }
@@ -2932,26 +3574,40 @@ unsafe fn pack_bool_fast(src: &[u8], words: &mut [u64]) {
         pack_bits_avx2(src, words);
         return;
     }
-    for w in words.iter_mut() { *w = 0; }
+    for w in words.iter_mut() {
+        *w = 0;
+    }
     for i in 0..src.len() {
-        if src[i] != 0 { words[i >> 6] |= 1u64 << (i & 63); }
+        if src[i] != 0 {
+            words[i >> 6] |= 1u64 << (i & 63);
+        }
     }
 }
 
 /// Count-only pass for boolean signal index preparation.
 #[no_mangle]
 pub unsafe extern "C" fn kbt_prepare_signal_indices_count(
-    le: *const u8, lx: *const u8, se: *const u8, sx: *const u8, n: usize, counts: *mut i64,
+    le: *const u8,
+    lx: *const u8,
+    se: *const u8,
+    sx: *const u8,
+    n: usize,
+    counts: *mut i64,
 ) {
     let nw = (n + 63) / 64;
-    let mut ce = 0usize; let mut cs = 0usize; let mut cl = 0usize; let mut cx = 0usize;
+    let mut ce = 0usize;
+    let mut cs = 0usize;
+    let mut cl = 0usize;
+    let mut cx = 0usize;
     if nw > 0 {
         let s_le = std::slice::from_raw_parts(le, n);
         let s_lx = std::slice::from_raw_parts(lx, n);
         let s_se = std::slice::from_raw_parts(se, n);
         let s_sx = std::slice::from_raw_parts(sx, n);
-        let mut wl = vec![0u64; nw]; let mut wx = vec![0u64; nw];
-        let mut ws = vec![0u64; nw]; let mut wq = vec![0u64; nw];
+        let mut wl = vec![0u64; nw];
+        let mut wx = vec![0u64; nw];
+        let mut ws = vec![0u64; nw];
+        let mut wq = vec![0u64; nw];
         pack_bool_fast(s_le, &mut wl);
         pack_bool_fast(s_lx, &mut wx);
         pack_bool_fast(s_se, &mut ws);
@@ -2964,27 +3620,44 @@ pub unsafe extern "C" fn kbt_prepare_signal_indices_count(
         }
     }
     let c = std::slice::from_raw_parts_mut(counts, 4);
-    c[0] = ce as i64; c[1] = cs as i64; c[2] = cl as i64; c[3] = cx as i64;
+    c[0] = ce as i64;
+    c[1] = cs as i64;
+    c[2] = cl as i64;
+    c[3] = cx as i64;
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn kbt_prepare_signal_indices_fill(
-    le: *const u8, lx: *const u8, se: *const u8, sx: *const u8, n: usize,
-    out_el: *mut i64, out_es: *mut i64, out_xl: *mut i64, out_xs: *mut i64,
+    le: *const u8,
+    lx: *const u8,
+    se: *const u8,
+    sx: *const u8,
+    n: usize,
+    out_el: *mut i64,
+    out_es: *mut i64,
+    out_xl: *mut i64,
+    out_xs: *mut i64,
 ) {
     let nw = (n + 63) / 64;
-    if nw == 0 { return; }
+    if nw == 0 {
+        return;
+    }
     let s_le = std::slice::from_raw_parts(le, n);
     let s_lx = std::slice::from_raw_parts(lx, n);
     let s_se = std::slice::from_raw_parts(se, n);
     let s_sx = std::slice::from_raw_parts(sx, n);
-    let mut wl = vec![0u64; nw]; let mut wx = vec![0u64; nw];
-    let mut ws = vec![0u64; nw]; let mut wq = vec![0u64; nw];
+    let mut wl = vec![0u64; nw];
+    let mut wx = vec![0u64; nw];
+    let mut ws = vec![0u64; nw];
+    let mut wq = vec![0u64; nw];
     pack_bool_fast(s_le, &mut wl);
     pack_bool_fast(s_lx, &mut wx);
     pack_bool_fast(s_se, &mut ws);
     pack_bool_fast(s_sx, &mut wq);
-    let mut ce = 0usize; let mut cs = 0usize; let mut cl = 0usize; let mut cx = 0usize;
+    let mut ce = 0usize;
+    let mut cs = 0usize;
+    let mut cl = 0usize;
+    let mut cx = 0usize;
     for w in 0..nw {
         let base = w * 64;
         emit_word(wl[w] & !ws[w], base, out_el, &mut ce);
@@ -2997,17 +3670,28 @@ pub unsafe extern "C" fn kbt_prepare_signal_indices_fill(
 /// One-pass bitset preparation from boolean signal arrays using AVX2 packing.
 #[no_mangle]
 pub unsafe extern "C" fn kbt_prepare_signal_bits(
-    le: *const u8, lx: *const u8, se: *const u8, sx: *const u8, n: usize,
-    out_el: *mut u64, out_es: *mut u64, out_xl: *mut u64, out_xs: *mut u64,
+    le: *const u8,
+    lx: *const u8,
+    se: *const u8,
+    sx: *const u8,
+    n: usize,
+    out_el: *mut u64,
+    out_es: *mut u64,
+    out_xl: *mut u64,
+    out_xs: *mut u64,
 ) {
     let nw = (n + 63) / 64;
-    if nw == 0 { return; }
+    if nw == 0 {
+        return;
+    }
     let s_le = std::slice::from_raw_parts(le, n);
     let s_lx = std::slice::from_raw_parts(lx, n);
     let s_se = std::slice::from_raw_parts(se, n);
     let s_sx = std::slice::from_raw_parts(sx, n);
-    let mut wl = vec![0u64; nw]; let mut wx = vec![0u64; nw];
-    let mut ws = vec![0u64; nw]; let mut wq = vec![0u64; nw];
+    let mut wl = vec![0u64; nw];
+    let mut wx = vec![0u64; nw];
+    let mut ws = vec![0u64; nw];
+    let mut wq = vec![0u64; nw];
     pack_bool_fast(s_le, &mut wl);
     pack_bool_fast(s_lx, &mut wx);
     pack_bool_fast(s_se, &mut ws);

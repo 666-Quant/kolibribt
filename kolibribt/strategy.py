@@ -1350,6 +1350,9 @@ class Strategy:
             base = ["open", "high", "low", "close"]
             names_s = base + [k for k in ctx["columns"] if k not in base]
             frames_in.append({"names": names_s, "frame": ctx["frame"], "columns": ctx["columns"], "day_end": ctx["day_end"]})
+        union_labels, _aligns, identity = self._multi_alignment(ctxs, symbols)
+        if not identity:
+            return None
         comps = [self._fraction_components(p) for p in combos]
         if param_names:
             p_vals = np.array([[float(p.get(nm, 0.0)) for nm in param_names] for p in combos], dtype=np.float64)
@@ -1379,7 +1382,7 @@ class Strategy:
                 max_drawdown_pct=float(r["max_drawdown_pct"]),
                 max_drawdown_duration_bars=int(r["max_drawdown_duration_bars"]),
                 init_cash=float(self.init_cash),
-                day_labels=ctxs[0].get("day_labels"),
+                day_labels=union_labels if union_labels is not None else ctxs[0].get("day_labels"),
                 n_bars=int(ctxs[0]["n"]),
                 extra={"symbols": symbols, "weights": w},
                 trade_arrays=None,
@@ -1395,6 +1398,143 @@ class Strategy:
         if any(k in data for k in ("open", "high", "low", "close")):
             return False
         return len(data) > 0 and all(isinstance(v, (dict,)) or hasattr(v, "columns") for v in data.values())
+
+    @staticmethod
+    def _multi_alignment(ctxs: list[dict[str, Any]], symbols: Sequence[str]):
+        """Align per-symbol day calendars to an ordered union day list.
+
+        Returns ``(union_labels, align_arrays, identity)`` where each align array
+        maps union-day index -> symbol day index (or -1 when the symbol has no
+        day there). ``identity`` means all symbols already share the exact same
+        ordered calendar/positions, so the native same-calendar path is valid.
+        """
+        labels_list = [ctx.get("day_labels") for ctx in ctxs]
+        n_syms = len(ctxs)
+        if all(lab is not None for lab in labels_list):
+            for sym, ctx, lab in zip(symbols, ctxs, labels_list):
+                if len(lab) != len(ctx["day_end"]):
+                    raise ValueError(
+                        f"symbol {sym!r}: day_labels length {len(lab)} != number of trading days {len(ctx['day_end'])}"
+                    )
+            all_labels = []
+            seen_all: dict[Any, None] = {}
+            for lab in labels_list:
+                for v in lab:
+                    if v not in seen_all:
+                        seen_all[v] = None
+                        all_labels.append(v)
+            def _is_iso(x: Any) -> bool:
+                t = str(x)
+                return (len(t) >= 10 and t[4] == "-" and t[7] == "-"
+                        and t[:4].isdigit() and t[5:7].isdigit() and t[8:10].isdigit())
+            def _int_val(x: Any):
+                try:
+                    return int(x)
+                except Exception:
+                    return None
+            if all(_is_iso(v) for v in all_labels):
+                union_labels = sorted(all_labels, key=lambda v: str(v))
+            elif all(_int_val(v) is not None for v in all_labels):
+                union_labels = sorted(all_labels, key=lambda v: int(_int_val(v)))
+            else:
+                # Generic labels: preserve first-seen order across ordered symbols.
+                union_labels = all_labels
+            aligns: list[np.ndarray] = []
+            for lab in labels_list:
+                pos = {v: i for i, v in enumerate(lab)}
+                aligns.append(np.array([pos.get(v, -1) for v in union_labels], dtype=np.int64))
+            identity = all(
+                len(lab) == len(union_labels) and list(lab) == list(union_labels)
+                for lab in labels_list
+            )
+            return list(union_labels), aligns, bool(identity)
+        if any(lab is not None for lab in labels_list):
+            raise ValueError("all symbols must either provide day_labels or none")
+        lens = [len(ctx["day_end"]) for ctx in ctxs]
+        if len(set(lens)) != 1:
+            raise ValueError("multi-symbol runs must share the same number of trading days")
+        n_days = int(lens[0]) if lens else 0
+        ident = np.arange(n_days, dtype=np.int64)
+        return None, [ident.copy() for _ in range(n_syms)], True
+
+    @staticmethod
+    def _align_equity(day_eq: np.ndarray, align: np.ndarray) -> np.ndarray:
+        arr = np.asarray(day_eq, dtype=np.float64).reshape(-1)
+        out = np.empty(int(len(align)), dtype=np.float64)
+        last = 1.0
+        for u, idx in enumerate(np.asarray(align, dtype=np.int64).tolist()):
+            if idx >= 0:
+                last = float(arr[idx])
+            out[u] = last
+        return out
+
+    @staticmethod
+    def _weights_map(symbols: Sequence[str], weights: dict[str, float] | None) -> dict[str, float]:
+        if weights is None:
+            return {sym: 1.0 / len(symbols) for sym in symbols}
+        tot = float(sum(float(weights.get(sym, 0.0)) for sym in symbols))
+        if tot <= 0:
+            raise ValueError("weights must sum to a positive value")
+        return {sym: float(weights.get(sym, 0.0)) / tot for sym in symbols}
+
+    def _slice_context_union(
+        self, ctx: dict[str, Any], align: np.ndarray, u0: int, u1: int
+    ) -> tuple[dict[str, Any] | None, np.ndarray | None]:
+        sub = np.asarray(align, dtype=np.int64)[int(u0):int(u1)]
+        valid = np.flatnonzero(sub >= 0)
+        union_len = int(u1) - int(u0)
+        if len(valid) == 0:
+            return None, np.full(union_len, -1, dtype=np.int64)
+        own_start = int(sub[int(valid[0])])
+        own_end = int(sub[int(valid[-1])]) + 1
+        sliced = self._slice_context(ctx, (own_start, own_end))
+        local_align = np.where(sub >= 0, sub - own_start, -1).astype(np.int64)
+        return sliced, local_align
+
+    def _combine_multi_results(
+        self,
+        symbols: list[str],
+        parts: list[tuple[str, Result] | None],
+        aligns: list[np.ndarray],
+        weights: dict[str, float],
+        union_labels: list[Any] | None,
+        union_len: int,
+    ) -> Result:
+        rets = []
+        pnls_list = []
+        n_trades = 0
+        for si, sym in enumerate(symbols):
+            part = parts[si]
+            if part is None:
+                eq = np.ones(int(union_len), dtype=np.float64)
+                pnls_list.append(np.empty(0, dtype=np.float64))
+            else:
+                r = part[1]
+                eq = self._align_equity(r.day_eq, aligns[si])
+                pnls_list.append(r.pnls)
+                n_trades += int(r.n_trades)
+            rets.append(_metrics.daily_returns(eq, base=1.0) * weights[sym])
+        port_d = np.sum(np.stack(rets, axis=0), axis=0) if rets else np.empty(0, dtype=np.float64)
+        port_eq = np.cumprod(1.0 + port_d)
+        port_eq = port_eq / port_eq[0] if len(port_eq) and port_eq[0] != 0 else port_eq
+        pnls = np.concatenate(pnls_list) if pnls_list else np.empty(0, dtype=np.float64)
+        mdd = _metrics.max_drawdown(port_eq)
+        mdur = _metrics.drawdown_duration(port_eq)
+        return Result(
+            name=self.name,
+            params={},
+            day_eq=port_eq,
+            pnls=pnls,
+            n_trades=n_trades,
+            max_drawdown_pct=float(mdd),
+            max_drawdown_duration_bars=int(mdur),
+            init_cash=float(self.init_cash),
+            day_labels=union_labels,
+            n_bars=0,
+            extra={"symbols": list(symbols), "weights": weights},
+            trade_arrays=None,
+            symbol=None,
+        )
 
     def _run_multi(
         self,
@@ -1412,19 +1552,22 @@ class Strategy:
         _contexts: list[dict[str, Any]] | None = None,
     ) -> Result:
         symbols = list(data.keys())
+        ctxs = _contexts if _contexts is not None else [
+            self._context(data[sym], day_end=day_end, day_ids=day_ids, day_labels=day_labels,
+                          tz=tz, roll_hour=roll_hour)
+            for sym in symbols
+        ]
+        union_labels, aligns, identity = self._multi_alignment(ctxs, symbols)
+        w = self._weights_map(symbols, weights)
         if (
-            _rust.backend() == "rust"
+            identity
+            and _rust.backend() == "rust"
             and all(self._rules.get(k) is None or isinstance(self._rules.get(k), str)
                     for k in ("long_entry", "short_entry", "long_exit", "short_exit"))
             and hasattr(_rust, "strategy_run_multi")
             and _rust.load_library() is not None
             and hasattr(_rust.load_library(), "kbt_multi_run")
         ):
-            ctxs = _contexts if _contexts is not None else [
-                self._context(data[sym], day_end=day_end, day_ids=day_ids, day_labels=day_labels,
-                              tz=tz, roll_hour=roll_hour)
-                for sym in symbols
-            ]
             sl_sym, tp_sym, fee_sym, slip_sym, trail_sym, be_sym, off_sym, tp2_sym = [], [], [], [], [], [], [], []
             first_order = self._order_and_partial(ctxs[0])
             order_type_name, ttl_val, pfrac_val = first_order[0], first_order[2], first_order[3]
@@ -1433,13 +1576,6 @@ class Strategy:
                 _, off_r, _, _, tp2_r = self._order_and_partial(ctx)
                 sl_sym.append(sl_r); tp_sym.append(tp_r); fee_sym.append(fee_r); slip_sym.append(slip_r)
                 trail_sym.append(trail_r); be_sym.append(be_r); off_sym.append(off_r); tp2_sym.append(tp2_r)
-            if weights is None:
-                w = {sym: 1.0 / len(symbols) for sym in symbols}
-            else:
-                tot = float(sum(float(weights.get(sym, 0.0)) for sym in symbols))
-                if tot <= 0:
-                    raise ValueError("weights must sum to a positive value")
-                w = {sym: float(weights.get(sym, 0.0)) / tot for sym in symbols}
             frames_in = []
             for ctx in ctxs:
                 base = ["open", "high", "low", "close"]
@@ -1480,7 +1616,7 @@ class Strategy:
                 max_drawdown_pct=float(out_r["max_drawdown_pct"]),
                 max_drawdown_duration_bars=int(out_r["max_drawdown_duration_bars"]),
                 init_cash=float(self.init_cash),
-                day_labels=ctxs[0].get("day_labels"),
+                day_labels=union_labels if union_labels is not None else ctxs[0].get("day_labels"),
                 n_bars=int(ctxs[0]["n"]),
                 extra={"symbols": symbols, "weights": w},
                 trade_arrays=ta,
@@ -1488,23 +1624,12 @@ class Strategy:
             )
         parts: list[tuple[str, Result]] = []
         for si, sym in enumerate(symbols):
-            ctx = _contexts[si] if _contexts is not None else self._context(
-                data[sym], day_end=day_end, day_ids=day_ids, day_labels=day_labels, tz=tz, roll_hour=roll_hour)
+            ctx = ctxs[si]
             parts.append((sym, self._run_one(ctx, params, param_names, record_trades=record_trades, symbol=sym)))
-        n_days = len(parts[0][1].day_eq)
-        for _, r in parts:
-            if len(r.day_eq) != n_days:
-                raise ValueError("multi-symbol runs must share the same number of trading days")
-        if weights is None:
-            w = {sym: 1.0 / len(symbols) for sym in symbols}
-        else:
-            tot = float(sum(float(weights.get(sym, 0.0)) for sym in symbols))
-            if tot <= 0:
-                raise ValueError("weights must sum to a positive value")
-            w = {sym: float(weights.get(sym, 0.0)) / tot for sym in symbols}
         rets = []
-        for sym, r in parts:
-            rets.append(_metrics.daily_returns(r.day_eq, base=1.0) * w[sym])
+        for si, (sym, r) in enumerate(parts):
+            eq = r.day_eq if identity else self._align_equity(r.day_eq, aligns[si])
+            rets.append(_metrics.daily_returns(eq, base=1.0) * w[sym])
         port_d = np.sum(np.stack(rets, axis=0), axis=0)
         port_eq = np.cumprod(1.0 + port_d)
         port_eq = port_eq / port_eq[0] if port_eq[0] != 0 else port_eq
@@ -1525,7 +1650,7 @@ class Strategy:
             max_drawdown_pct=float(mdd),
             max_drawdown_duration_bars=int(mdur),
             init_cash=float(self.init_cash),
-            day_labels=parts[0][1].day_labels,
+            day_labels=union_labels if union_labels is not None else parts[0][1].day_labels,
             n_bars=parts[0][1].n_bars,
             extra={"symbols": symbols, "weights": w},
             trade_arrays=ta,
@@ -1868,6 +1993,139 @@ class Strategy:
             "static_bits": {},
         }
 
+    def _run_multi_window(
+        self,
+        symbols: list[str],
+        sliced_ctxs: list[dict[str, Any] | None],
+        sliced_aligns: list[np.ndarray],
+        window_labels: list[Any] | None,
+        union_len: int,
+        params: dict[str, Any],
+        param_names: Sequence[str],
+        weights: dict[str, float] | None,
+        *,
+        record_trades: bool = False,
+    ) -> Result:
+        if all(ctx is not None for ctx in sliced_ctxs):
+            dummy = {sym: {} for sym in symbols}
+            return self._run_multi(
+                dummy, params, param_names, day_labels=window_labels,
+                record_trades=record_trades, weights=weights, _contexts=sliced_ctxs,  # type: ignore[arg-type]
+            )
+        parts: list[tuple[str, Result] | None] = []
+        for si, sym in enumerate(symbols):
+            ctx = sliced_ctxs[si]
+            if ctx is None:
+                parts.append(None)
+            else:
+                parts.append((sym, self._run_one(ctx, params, param_names, record_trades=record_trades, symbol=sym)))
+        w = self._weights_map(symbols, weights)
+        res = self._combine_multi_results(symbols, parts, sliced_aligns, w, window_labels, union_len)
+        res.params = dict(params)
+        res.n_bars = int(sum(int(ctx["n"]) for ctx in sliced_ctxs if ctx is not None))
+        return res
+
+    def _walk_forward_multi(
+        self,
+        data: dict[str, Any],
+        params_grid: dict[str, Sequence[Any]] | None,
+        *,
+        train_days: int,
+        test_days: int,
+        anchored: bool,
+        objective: str,
+        workers: int | None,
+        day_end: np.ndarray | None,
+        day_ids: np.ndarray | None,
+        day_labels: Sequence[str] | None,
+        weights: dict[str, float] | None,
+    ) -> WalkForwardResult:
+        symbols = list(data.keys())
+        ctxs = [
+            self._context(data[sym], day_end=day_end, day_ids=day_ids, day_labels=day_labels)
+            for sym in symbols
+        ]
+        union_labels, aligns, _identity = self._multi_alignment(ctxs, symbols)
+        n_days = len(aligns[0]) if aligns else 0
+        grid = {k: list(v) for k, v in (params_grid or self.params_spec).items()}
+        names = list(grid.keys())
+        param_names = self._param_names(names)
+        for ctx in ctxs:
+            for key in self._rules:
+                self._compile_rule(key, tuple(ctx["columns"].keys()), param_names)
+        splits = list(_val.walk_forward_splits(n_days, train_days, test_days, anchored=anchored))
+        if names:
+            combos = [dict(zip(names, vals)) for vals in itertools.product(*(grid[k] for k in names))]
+        else:
+            combos = [{}]
+        w = min(4, os.cpu_count() or 1) if workers is None else max(1, int(workers))
+        w = max(1, min(w, len(combos))) if combos else 1
+        windows: list[dict[str, Any]] = []
+        eq_parts: list[np.ndarray] = []
+        for space_idx, (train_idx, test_idx) in enumerate(splits):
+            tr_u0, tr_u1 = int(train_idx[0]), int(train_idx[-1]) + 1
+            te_u0, te_u1 = int(test_idx[0]), int(test_idx[-1]) + 1
+            tr_labels = union_labels[tr_u0:tr_u1] if union_labels is not None else None
+            te_labels = union_labels[te_u0:te_u1] if union_labels is not None else None
+            tr_ctxs: list[dict[str, Any] | None] = []
+            tr_aligns: list[np.ndarray] = []
+            for si in range(len(symbols)):
+                c, a = self._slice_context_union(ctxs[si], aligns[si], tr_u0, tr_u1)
+                tr_ctxs.append(c)
+                tr_aligns.append(a if a is not None else np.full(tr_u1 - tr_u0, -1, dtype=np.int64))
+            if all(c is None for c in tr_ctxs):
+                raise ValueError("walk-forward train window has no bars")
+
+            def _job_train(p: dict[str, Any]) -> Result:
+                return self._run_multi_window(
+                    symbols, tr_ctxs, tr_aligns, tr_labels, tr_u1 - tr_u0,
+                    p, param_names, weights, record_trades=False,
+                )
+
+            if w == 1 or len(combos) <= 1:
+                train_res = [_job_train(p) for p in combos]
+            else:
+                with ThreadPoolExecutor(max_workers=w) as ex:
+                    train_res = list(ex.map(_job_train, combos))
+            best_train = max(
+                train_res,
+                key=lambda r: (
+                    float(r.stats().get(objective)) if r.stats().get(objective) is not None else float("-inf")
+                ),
+            )
+            selected = dict(best_train.params)
+            te_ctxs: list[dict[str, Any] | None] = []
+            te_aligns: list[np.ndarray] = []
+            for si in range(len(symbols)):
+                c, a = self._slice_context_union(ctxs[si], aligns[si], te_u0, te_u1)
+                te_ctxs.append(c)
+                te_aligns.append(a if a is not None else np.full(te_u1 - te_u0, -1, dtype=np.int64))
+            if all(c is None for c in te_ctxs):
+                raise ValueError("walk-forward test window has no bars")
+            test_res = self._run_multi_window(
+                symbols, te_ctxs, te_aligns, te_labels, te_u1 - te_u0,
+                selected, param_names, weights, record_trades=False,
+            )
+            tst = test_res.stats()
+            windows.append({
+                "window": space_idx + 1,
+                "train_days": [tr_u0, tr_u1 - 1],
+                "test_days": [te_u0, te_u1 - 1],
+                "selected_params": selected,
+                "train_objective": best_train.stats().get(objective),
+                "test_return_pct": float(tst.get("net_return_pct") or 0.0),
+                "test_sharpe": tst.get("net_sharpe"),
+                "test_trades": tst.get("trades"),
+            })
+            eq = test_res.day_eq
+            if len(eq_parts):
+                start_val = eq_parts[-1][-1]
+                eq_parts.append(eq / eq[0] * start_val if eq[0] not in (0, np.nan) else eq)
+            else:
+                eq_parts.append(eq)
+        combined = np.concatenate(eq_parts) if eq_parts else np.zeros(0, dtype=np.float64)
+        return WalkForwardResult(windows, combined, names)
+
     def walk_forward(
         self,
         data: Any,
@@ -1881,8 +2139,15 @@ class Strategy:
         day_end: np.ndarray | None = None,
         day_ids: np.ndarray | None = None,
         day_labels: Sequence[str] | None = None,
+        weights: dict[str, float] | None = None,
     ) -> WalkForwardResult:
         """Rolling/anchored walk-forward with parameter re-selection per window."""
+        if self._is_multi(data):
+            return self._walk_forward_multi(
+                data, params_grid, train_days=train_days, test_days=test_days,
+                anchored=anchored, objective=objective, workers=workers,
+                day_end=day_end, day_ids=day_ids, day_labels=day_labels, weights=weights,
+            )
         ctx = self._context(data, day_end=day_end, day_ids=day_ids, day_labels=day_labels)
         n_days = len(ctx["day_end"])
         grid = {k: list(v) for k, v in (params_grid or self.params_spec).items()}

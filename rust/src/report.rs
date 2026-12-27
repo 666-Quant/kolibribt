@@ -4,7 +4,11 @@ fn fmt1(v: f64) -> String {
     if v.is_nan() {
         "nan".to_string()
     } else if v.is_infinite() {
-        if v > 0.0 { "inf".to_string() } else { "-inf".to_string() }
+        if v > 0.0 {
+            "inf".to_string()
+        } else {
+            "-inf".to_string()
+        }
     } else {
         format!("{:.1}", v)
     }
@@ -18,8 +22,12 @@ pub fn svg_polyline(values: &[f64], width: i32, height: i32, color: &str) -> Str
     let mut vmin = f64::INFINITY;
     let mut vmax = f64::NEG_INFINITY;
     for &v in values {
-        if v < vmin { vmin = v; }
-        if v > vmax { vmax = v; }
+        if v < vmin {
+            vmin = v;
+        }
+        if v > vmax {
+            vmax = v;
+        }
     }
     if !vmin.is_finite() || !vmax.is_finite() {
         // Fall back to Python formatting semantics for non-finite input.
@@ -31,8 +39,12 @@ pub fn svg_polyline(values: &[f64], width: i32, height: i32, color: &str) -> Str
                 smax = f64::NAN;
                 break;
             }
-            if v < smin { smin = v; }
-            if v > smax { smax = v; }
+            if v < smin {
+                smin = v;
+            }
+            if v > smax {
+                smax = v;
+            }
         }
         vmin = smin;
         vmax = smax;
@@ -53,7 +65,9 @@ pub fn svg_polyline(values: &[f64], width: i32, height: i32, color: &str) -> Str
             2.0 + (w - 4.0) * (i as f64) / ((n - 1) as f64)
         };
         let y = h - 2.0 - (values[i] - vmin) / (vmax_eff - vmin) * (h - 4.0);
-        if i > 0 { pts.push(' '); }
+        if i > 0 {
+            pts.push(' ');
+        }
         pts.push_str(&fmt1(x));
         pts.push(',');
         pts.push_str(&fmt1(y));
@@ -66,9 +80,14 @@ pub fn svg_polyline(values: &[f64], width: i32, height: i32, color: &str) -> Str
 
 #[no_mangle]
 pub unsafe extern "C" fn kbt_report_svg_polyline(
-    values: *const f64, n: usize, width: i32, height: i32,
-    color: *const u8, color_len: usize,
-    out_ptr: *mut *mut u8, out_len: *mut usize,
+    values: *const f64,
+    n: usize,
+    width: i32,
+    height: i32,
+    color: *const u8,
+    color_len: usize,
+    out_ptr: *mut *mut u8,
+    out_len: *mut usize,
 ) -> i32 {
     if n == 0 || values.is_null() {
         *out_ptr = std::ptr::null_mut();
@@ -81,7 +100,9 @@ pub unsafe extern "C" fn kbt_report_svg_polyline(
     } else {
         std::slice::from_raw_parts(color, color_len)
     };
-    let Ok(color_s) = std::str::from_utf8(col_bytes) else { return 1; };
+    let Ok(color_s) = std::str::from_utf8(col_bytes) else {
+        return 1;
+    };
     let s = svg_polyline(vals, width, height, color_s);
     if s.is_empty() {
         *out_ptr = std::ptr::null_mut();
@@ -98,7 +119,9 @@ pub unsafe extern "C" fn kbt_report_svg_polyline(
 
 #[no_mangle]
 pub unsafe extern "C" fn kbt_report_free(ptr: *mut u8, len: usize) {
-    if ptr.is_null() || len == 0 { return; }
+    if ptr.is_null() || len == 0 {
+        return;
+    }
     let slice = std::slice::from_raw_parts_mut(ptr, len);
     let _ = Box::from_raw(slice as *mut [u8]);
 }

@@ -1,0 +1,103 @@
+# KolibriBT limitations and modelling assumptions
+
+KolibriBT is a deterministic research/backtesting engine. It is not a live
+execution system, and a passing backtest is not evidence of future returns.
+This page records the deliberate boundaries so results are interpreted
+correctly.
+
+## Bar engine
+
+- Signals are evaluated at bar close and market entries/exits fill at the
+  **next bar open** (plus configured slippage/fees). There is no intrabar
+  signal/order sequencing beyond the documented stop-first rule.
+- When a bar touches both stop and target, the **stop is assumed first**
+  (conservative). Gap-aware stop/target prices and synthetic end-of-data close
+  follow `kolibribt/sim.py`; parity tests gate these semantics.
+- Entry limit/stop orders, trailing/breakeven/time exits, partial take-profit
+  and sizing modes are supported in the advanced kernel, but execution is still
+  bar-based: no queue position, partial bar fills, tick-by-tick stop movement,
+  exchange rejections, or order-book impact.
+- Fees/slippage are scalar fraction/per-side/ticks assumptions. Financing,
+  borrow, margin/liquidation, currency conversion and taxes are not modelled.
+- `price_multiplier` scales prices only; it is not a full contract
+  specification (tick value, margin, calendar spreads, rolls).
+
+## Portfolio / multi-symbol
+
+- `run({"A": data_a, "B": data_b}, ...)` and multi-symbol `sweep`/`walk_forward`
+  combine per-symbol daily returns with configured constant weights. They do
+  **not** model shared cash, margin, position limits, rebalancing costs,
+  cross-symbol netting or financing. The equivalent of daily rebalancing to
+  target weights is implicit in the return aggregation.
+- Calendars with different trading days are aligned to the ordered union of
+  `day_labels`; missing symbol days contribute zero return (equity is carried
+  forward). Equal calendars take the native Rust same-calendar fast path.
+- If no `day_labels`/`ts_event`/`day_ids` are supplied, symbols must share the
+  same number of trading days; positional alignment is used.
+- Walk-forward re-selects parameters on a portfolio objective and reports
+  test-window metrics. Any hyperparameter chosen using test-window outcomes is
+  selection bias; use walk-forward/validation conservatively.
+
+## Tick / L2 orderflow
+
+- Tick/quote simulator executes at `i + 1 + latency_events` with deterministic
+  event latency, top-of-book or L2 depth VWAP fills, tick slippage and scalar
+  fees. It does not model queue position, cancellations, MBO order-by-order
+  replay, hidden liquidity, exchange latency jitter or partial fills beyond the
+  supplied depth (remaining quantity fills at the worst supplied level).
+- L2 features (microprice, OBI, depth imbalance, OFI, trade flow) follow the
+  documented formulas in `kolibribt/tick.py` / Rust kernels. Trade side is an
+  input; no Lee-Ready or exchange aggressor inference is performed.
+- No native `.scid`/`.depth` loader is part of KolibriBT itself; files must be
+  converted to CSV/Parquet/Feather or arrays by the caller. The real-data golden
+  test harness (`benchmarks/real_data_golden.py`) shows one deterministic
+  conversion for regression testing.
+
+## Options
+
+- Prices/greeks/IV use European Black-Scholes with continuous dividend yield.
+  There is no American exercise/early assignment, discrete dividends, vol
+  surface/smile calibration, multi-expiry calendar engine or option-chain
+  lookup.
+- Backtests use either observed premium paths or model-priced paths (constant
+  or per-leg vol). Slippage is an adverse fraction of premium; spreads/stale
+  quotes/auction settlement and early-exercise risk are not modelled. Expiry
+  settlement is cash intrinsic at the configured `expiry_idx`.
+
+## Data and IO
+
+- Rust readers cover CSV, Parquet and Feather with column projection and zero-
+  copy single-batch Arrow columns. Multi-batch Arrow files are concatenated
+  into contiguous NumPy columns (a copy is unavoidable for a single contiguous
+  view).
+- Trading-day grouping auto-detects `America/Chicago` CME-style roll hours with
+  DST handling; other timezones and pre-2007 timestamps fall back to pandas.
+  Exchange holidays, half-days and intraday session breaks are not a full
+  exchange-calendar model.
+- CSV parsing skips malformed/unusable columns by marking them bad, while
+  pandas may raise different errors; use one loader consistently when exact
+  error parity matters.
+
+## Rule DSL and API
+
+- The rule DSL supports the documented arithmetic/comparison/boolean/`if`
+  expressions and whitelisted helpers only. There is no arbitrary Python
+  execution, user-defined function, assignment or stateful expression.
+- Strategy/Result/SweepResult/WalkForwardResult are Python API objects; pandas,
+  plotting and HTML report assembly remain Python-side. Native Rust arrays are
+  exposed zero-copy where noted; list-of-dicts trade tables necessarily create
+  Python objects.
+- `sim.py` is a pure-Python reference intentionally kept independent of the
+  Rust engine for parity tests; it is not a supported fast runtime backend.
+
+## Benchmarks and testing
+
+- Benchmark numbers in `README.md` and `docs/benchmarks.md` use synthetic data
+  for deterministic timing only; they are not strategy-performance or
+  profitability claims.
+- Real-market-data testing requires an external file. The optional golden test
+  (`tests/test_real_data_golden.py`) runs only when `KOLIBRIBT_REAL_SCID` points
+  to a matching local `.scid`; CI without that file skips it. Synthetic fixtures
+  remain useful for logic/parity and are not presented as market evidence.
+- No guarantee is made that a strategy validated here will remain profitable
+  after real execution costs, latency, market impact or regime changes.

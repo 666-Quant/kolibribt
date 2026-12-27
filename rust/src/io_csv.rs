@@ -12,7 +12,9 @@ fn split_csv_line(line: &str) -> Vec<String> {
     for ch in line.trim_end_matches(['\r', '\n']).chars() {
         match ch {
             '"' => in_q = !in_q,
-            ',' if !in_q => { out.push(std::mem::take(&mut cur)); }
+            ',' if !in_q => {
+                out.push(std::mem::take(&mut cur));
+            }
             _ => cur.push(ch),
         }
     }
@@ -21,7 +23,10 @@ fn split_csv_line(line: &str) -> Vec<String> {
 }
 
 fn is_ts_name(s: &str) -> bool {
-    matches!(s.to_ascii_lowercase().as_str(), "ts_event" | "timestamp" | "ts" | "time" | "datetime" | "date")
+    matches!(
+        s.to_ascii_lowercase().as_str(),
+        "ts_event" | "timestamp" | "ts" | "time" | "datetime" | "date"
+    )
 }
 
 enum ColAcc {
@@ -33,7 +38,11 @@ enum ColAcc {
 impl ColAcc {
     #[inline]
     fn new(is_ts: bool) -> Self {
-        if is_ts { ColAcc::I(Vec::with_capacity(1024)) } else { ColAcc::F(Vec::with_capacity(1024)) }
+        if is_ts {
+            ColAcc::I(Vec::with_capacity(1024))
+        } else {
+            ColAcc::F(Vec::with_capacity(1024))
+        }
     }
     #[inline]
     fn len(&self) -> usize {
@@ -67,7 +76,9 @@ impl ColAcc {
     }
     #[inline]
     fn parse_i64(&mut self, raw: &str) {
-        if matches!(self, ColAcc::Bad) { return; }
+        if matches!(self, ColAcc::Bad) {
+            return;
+        }
         match raw.parse::<i64>() {
             Ok(x) => self.push_i64(x),
             Err(_) => *self = ColAcc::Bad,
@@ -75,7 +86,9 @@ impl ColAcc {
     }
     #[inline]
     fn parse_f64(&mut self, raw: &str) {
-        if matches!(self, ColAcc::Bad) { return; }
+        if matches!(self, ColAcc::Bad) {
+            return;
+        }
         if raw.is_empty() || raw.eq_ignore_ascii_case("nan") {
             self.push_f64(f64::NAN);
         } else {
@@ -87,7 +100,9 @@ impl ColAcc {
     }
     #[inline]
     fn parse_f64_bytes(&mut self, raw: &[u8]) {
-        if matches!(self, ColAcc::Bad) { return; }
+        if matches!(self, ColAcc::Bad) {
+            return;
+        }
         if raw.is_empty() || raw.eq_ignore_ascii_case(b"nan") {
             self.push_f64(f64::NAN);
         } else {
@@ -99,7 +114,9 @@ impl ColAcc {
     }
     #[inline]
     fn parse_i64_bytes(&mut self, raw: &[u8]) {
-        if matches!(self, ColAcc::Bad) { return; }
+        if matches!(self, ColAcc::Bad) {
+            return;
+        }
         match bytes_as_str(raw).and_then(|s| s.parse::<i64>().ok()) {
             Some(x) => self.push_i64(x),
             None => *self = ColAcc::Bad,
@@ -117,13 +134,23 @@ fn bytes_as_str(b: &[u8]) -> Option<&str> {
 }
 
 fn merge_into(dst: &mut ColAcc, src: ColAcc) {
-    if matches!(dst, ColAcc::Bad) { return; }
+    if matches!(dst, ColAcc::Bad) {
+        return;
+    }
     match src {
         ColAcc::F(w) => {
-            if let ColAcc::F(v) = dst { v.extend(w); } else { *dst = ColAcc::Bad; }
+            if let ColAcc::F(v) = dst {
+                v.extend(w);
+            } else {
+                *dst = ColAcc::Bad;
+            }
         }
         ColAcc::I(w) => {
-            if let ColAcc::I(v) = dst { v.extend(w); } else { *dst = ColAcc::Bad; }
+            if let ColAcc::I(v) = dst {
+                v.extend(w);
+            } else {
+                *dst = ColAcc::Bad;
+            }
         }
         ColAcc::Bad => *dst = ColAcc::Bad,
     }
@@ -140,21 +167,32 @@ fn parse_lines<R: BufRead>(
     let mut cols: Vec<ColAcc> = (0..out_ncols).map(|c| ColAcc::new(ts_flags[c])).collect();
     let mut saved_lens: Vec<usize> = vec![0; out_ncols];
     let mut line: Vec<u8> = Vec::with_capacity(1024);
-    let mut owned_parts: Vec<String> = Vec::new();
     loop {
         line.clear();
-        let nread = reader.read_until(b'\n', &mut line).map_err(|e| e.to_string())?;
-        if nread == 0 { break; }
+        let nread = reader
+            .read_until(b'\n', &mut line)
+            .map_err(|e| e.to_string())?;
+        if nread == 0 {
+            break;
+        }
         let mut a = 0usize;
         let mut e = line.len();
-        while a < e && line[a].is_ascii_whitespace() { a += 1; }
-        while e > a && line[e - 1].is_ascii_whitespace() { e -= 1; }
-        if a >= e { continue; }
+        while a < e && line[a].is_ascii_whitespace() {
+            a += 1;
+        }
+        while e > a && line[e - 1].is_ascii_whitespace() {
+            e -= 1;
+        }
+        if a >= e {
+            continue;
+        }
         let t = &line[a..e];
         if t.contains(&b'"') {
             let tstr = std::str::from_utf8(t).map_err(|_| "invalid UTF-8 in CSV".to_string())?;
-            owned_parts = split_csv_line(tstr);
-            if owned_parts.len() < ncols { continue; }
+            let owned_parts = split_csv_line(tstr);
+            if owned_parts.len() < ncols {
+                continue;
+            }
             for oi in 0..out_ncols {
                 let raw = owned_parts[selected[oi]].trim();
                 if ts_flags[oi] {
@@ -164,16 +202,24 @@ fn parse_lines<R: BufRead>(
                 }
             }
         } else {
-            for (oi, col) in cols.iter().enumerate() { saved_lens[oi] = col.len(); }
+            for (oi, col) in cols.iter().enumerate() {
+                saved_lens[oi] = col.len();
+            }
             let mut field_idx = 0usize;
             for raw in t.split(|&b| b == b',') {
-                if field_idx >= ncols { break; }
+                if field_idx >= ncols {
+                    break;
+                }
                 let oi = out_index[field_idx];
                 if oi != usize::MAX && !matches!(cols[oi], ColAcc::Bad) {
                     let mut sa = 0usize;
                     let mut ea = raw.len();
-                    while sa < ea && raw[sa].is_ascii_whitespace() { sa += 1; }
-                    while ea > sa && raw[ea - 1].is_ascii_whitespace() { ea -= 1; }
+                    while sa < ea && raw[sa].is_ascii_whitespace() {
+                        sa += 1;
+                    }
+                    while ea > sa && raw[ea - 1].is_ascii_whitespace() {
+                        ea -= 1;
+                    }
                     let cell = &raw[sa..ea];
                     if ts_flags[oi] {
                         cols[oi].parse_i64_bytes(cell);
@@ -194,13 +240,17 @@ fn parse_lines<R: BufRead>(
 }
 
 fn next_line_start(file: &mut File, pos: u64, file_len: u64) -> Result<u64, String> {
-    if pos >= file_len { return Ok(file_len); }
+    if pos >= file_len {
+        return Ok(file_len);
+    }
     file.seek(SeekFrom::Start(pos)).map_err(|e| e.to_string())?;
     let mut buf = [0u8; 65536];
     let mut cur = pos;
     loop {
         let n = file.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 { return Ok(file_len); }
+        if n == 0 {
+            return Ok(file_len);
+        }
         if let Some(i) = buf[..n].iter().position(|&b| b == b'\n') {
             return Ok(cur + i as u64 + 1);
         }
@@ -223,12 +273,17 @@ pub fn read_csv_table_proj(path: &str, wanted: Option<&[String]>) -> Result<IoTa
     }
     {
         let mut hr = BufReader::new(&mut file);
-        if hr.read_until(b'\n', &mut header_line).map_err(|e| e.to_string())? == 0 {
+        if hr
+            .read_until(b'\n', &mut header_line)
+            .map_err(|e| e.to_string())?
+            == 0
+        {
             return Err("empty CSV file".to_string());
         }
     }
     let header_end = header_line.len() as u64;
-    let header_str = std::str::from_utf8(&header_line[..]).map_err(|_| "invalid UTF-8 header".to_string())?;
+    let header_str =
+        std::str::from_utf8(&header_line[..]).map_err(|_| "invalid UTF-8 header".to_string())?;
     let headers = split_csv_line(header_str.trim_end_matches(['\r', '\n']));
     let ncols = headers.len();
     let selected: Vec<usize> = (0..ncols)
@@ -247,13 +302,16 @@ pub fn read_csv_table_proj(path: &str, wanted: Option<&[String]>) -> Result<IoTa
     }
     let ts_flags: Vec<bool> = selected.iter().map(|&c| is_ts_name(&headers[c])).collect();
     let data_len = file_len.saturating_sub(header_end);
-    let workers = std::thread::available_parallelism().map(|v| v.get()).unwrap_or(1)
+    let workers = std::thread::available_parallelism()
+        .map(|v| v.get())
+        .unwrap_or(1)
         .min(4)
         .min((data_len / (2 * 1024 * 1024)).max(1) as usize);
     let use_parallel = workers > 1 && data_len >= 2 * 1024 * 1024;
     let cols: Vec<ColAcc> = if !use_parallel {
         let mut f = File::open(path).map_err(|e| format!("cannot read CSV: {e}"))?;
-        f.seek(SeekFrom::Start(header_end)).map_err(|e| e.to_string())?;
+        f.seek(SeekFrom::Start(header_end))
+            .map_err(|e| e.to_string())?;
         let mut br = BufReader::with_capacity(1 << 20, f.take(data_len));
         parse_lines(&mut br, ncols, &selected, &out_index, &ts_flags)?
     } else {
@@ -271,7 +329,9 @@ pub fn read_csv_table_proj(path: &str, wanted: Option<&[String]>) -> Result<IoTa
             for w in 0..workers {
                 let start = bounds[w];
                 let end = bounds[w + 1];
-                if start >= end { continue; }
+                if start >= end {
+                    continue;
+                }
                 let selected_ref = &selected;
                 let out_index_ref = &out_index;
                 let ts_ref = &ts_flags;
@@ -282,14 +342,18 @@ pub fn read_csv_table_proj(path: &str, wanted: Option<&[String]>) -> Result<IoTa
                     parse_lines(&mut br, ncols, selected_ref, out_index_ref, ts_ref)
                 }));
             }
-            handles.into_iter().map(|h| {
-                h.join().unwrap_or_else(|_| Err("CSV worker panicked".to_string()))
-            }).collect()
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err("CSV worker panicked".to_string()))
+                })
+                .collect()
         });
         let mut merged: Vec<ColAcc> = (0..out_ncols).map(|c| ColAcc::new(ts_flags[c])).collect();
         for res in results {
             let accs = res?;
-            for (dst, src) in merged.iter_mut().zip(accs.into_iter()) {
+            for (dst, src) in merged.iter_mut().zip(accs) {
                 merge_into(dst, src);
             }
         }
@@ -310,14 +374,20 @@ unsafe fn write_bin(bin: &[u8], out_ptr: *mut *mut u8, out_len: *mut usize) -> i
     let mut v = ManuallyDropVec(bin.to_vec());
     *out_ptr = v.0.as_mut_ptr();
     *out_len = v.0.len();
-    std::mem::forget(std::mem::replace(&mut v.0, Vec::new()));
+    std::mem::forget(std::mem::take(&mut v.0));
     0
 }
 struct ManuallyDropVec(Vec<u8>);
 
 #[no_mangle]
-pub unsafe extern "C" fn kbt_io_csv_to_bin(path: *const c_char, out_ptr: *mut *mut u8, out_len: *mut usize) -> i32 {
-    let Ok(p) = CStr::from_ptr(path).to_str() else { return 3; };
+pub unsafe extern "C" fn kbt_io_csv_to_bin(
+    path: *const c_char,
+    out_ptr: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    let Ok(p) = CStr::from_ptr(path).to_str() else {
+        return 3;
+    };
     match read_csv_table(p) {
         Ok(t) => {
             let b = table_to_bin(&t);
@@ -333,4 +403,3 @@ pub unsafe extern "C" fn kbt_io_free_bin(p: *mut u8, len: usize) {
         let _ = Vec::<u8>::from_raw_parts(p, len, len);
     }
 }
-

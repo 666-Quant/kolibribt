@@ -19,7 +19,7 @@ Built to sweep **10,000 parameter sets over 4,000,000 one-second bars** with a n
 [![PyPI](https://img.shields.io/pypi/v/kolibribt?style=flat-square&color=4fb3a5)](https://pypi.org/project/kolibribt/)
 [![License](https://img.shields.io/badge/License-MIT-4fb3a5?style=flat-square)](LICENSE)
 
-**Current version:** 0.13.1 — the Rust core is the only execution backend. The legacy numba JIT backend and dependency were removed; the pure-Python reference simulator remains for parity tests.
+**Current version:** 0.14.0 — the Rust core is the only execution backend. The legacy numba JIT backend and dependency were removed; the pure-Python reference simulator remains for parity tests.
 
 </div>
 
@@ -106,7 +106,7 @@ pip install "kolibribt[plot]"     # matplotlib + pandas
 pip install pyarrow               # parquet export
 ```
 
-### From source (0.13.1)
+### From source (0.14.0)
 
 ```bash
 git clone https://github.com/666-Quant/kolibribt.git
@@ -122,7 +122,7 @@ The native library is mandatory; if it is missing, KolibriBT raises an error ask
 
 ### PyPI status
 
-The current PyPI release is **0.13.1** with Linux, Windows and macOS wheels plus an sdist.
+The latest release target is **0.14.0** with Linux, Windows and macOS wheels plus an sdist (PyPI trusted-publisher setup is still required for PyPI publication; see `docs/publishing.md`).
 Release publishing uses PyPI Trusted Publishing and is documented in
 [`docs/publishing.md`](docs/publishing.md).
 
@@ -538,7 +538,7 @@ kolibribt/
 │   ├── report.py             HTML tearsheet
 │   └── plotting.py           optional matplotlib plots
 ├── rust/                     native Rust core (C ABI + kolibri_rs CLI)
-├── tests/                    76 pytest tests (Rust-only + parity/golden checks)
+├── tests/                    84 pytest tests (Rust-only + parity/golden checks)
 ├── pyproject.toml            package metadata, extras, version 0.13.1
 ├── mkdocs.yml                docs site configuration
 └── CHANGELOG.md              release history
@@ -556,7 +556,7 @@ python -m pytest tests -q --no-header
 cargo test --release --manifest-path rust/Cargo.toml
 ```
 
-The suite contains 76 pytest tests covering API, parity/reference checks, rules, metrics/validation, tick/L2, options, Rust tick/options parity, IO projection/parallel CSV/multi-batch Feather, report rendering and golden Strategy/sweep snapshots. GitHub Actions (`.github/workflows/ci.yml`) runs the Rust build, Rust tests, pytest and wheel/sdist build on Linux, macOS and Windows with Python 3.10–3.13.
+The suite contains 84 pytest tests covering API, parity/reference checks, rules, metrics/validation, tick/L2, options, Rust tick/options parity, IO projection/parallel CSV/multi-batch Feather, report rendering, multi-symbol calendar alignment/walk-forward, randomized property tests and golden Strategy/sweep snapshots. The optional real-SCID golden test skips unless `KOLIBRIBT_REAL_SCID` points to the matching local data file. GitHub Actions (`.github/workflows/ci.yml`) runs the Rust build, Rust tests, pytest and wheel/sdist build on Linux, macOS and Windows with Python 3.10–3.13.
 
 ---
 
@@ -565,16 +565,18 @@ The suite contains 76 pytest tests covering API, parity/reference checks, rules,
 - [x] Rust-only compute core for bar, tick/L2, options, indicators, rules, metrics, validation, IO and strategy
 - [x] pure-Python reference simulator + independent parity and golden Strategy/sweep tests
 - [x] Strategy / Result / SweepResult / WalkForwardResult fluent API, `from_signals`
-- [x] parallel sweep, random sweep, walk-forward, multi-symbol portfolios
+- [x] parallel sweep, random sweep, walk-forward, multi-symbol portfolios (union-calendar alignment)
 - [x] validation: Monte Carlo, Deflated Sharpe, PBO/CSCV
 - [x] tick/quote + L2 depth orderflow features and backtesters
 - [x] Black-Scholes price/greeks/implied vol + multi-leg options backtester
 - [x] Rust CSV/Parquet/Feather IO and binary table transport
 - [x] HTML tearsheet (SVG), optional matplotlib plotting
-- [x] 76 pytest tests + Rust unit tests; GitHub Actions CI and release workflow
-- [x] 0.13.1 wheel/sdist build, clean-venv wheel smoke tests, mkdocs docs site
-- [x] PyPI 0.13.1 publication and GitHub Release assets
+- [x] 84 pytest tests + Rust unit tests; GitHub Actions CI, quality gate and release workflow
+- [x] 0.14.0 wheel/sdist build, clean-venv wheel smoke tests, mkdocs docs site
+- [ ] PyPI 0.14.0 publication (trusted publisher setup) and GitHub Release assets
 - [x] version-sync test across package, Rust crate, lockfile and changelog
+- [x] real-SCID golden harness, property/fuzz tests, clippy/fmt/coverage CI quality gate
+- [x] documented limitations/assumptions (`LIMITATIONS.md`)
 - [ ] order-book queue-position / MBO replay (roadmap)
 - [ ] American-exercise / full option-chain surface calibration (roadmap)
 
@@ -590,6 +592,7 @@ The suite contains 76 pytest tests covering API, parity/reference checks, rules,
 - Options: [`docs/options.md`](docs/options.md)
 - Rust core: [`docs/rust-core.md`](docs/rust-core.md)
 - Benchmarks: [`docs/benchmarks.md`](docs/benchmarks.md)
+- Limitations and assumptions: [`LIMITATIONS.md`](LIMITATIONS.md)
 - Changelog: [`CHANGELOG.md`](CHANGELOG.md)
 - Examples: [`examples/01_quickstart.py`](examples/01_quickstart.py) through [`examples/07_options.py`](examples/07_options.py)
 - Logo and icon: [`assets/logo.svg`](assets/logo.svg), [`assets/icon.svg`](assets/icon.svg) (PNG: [`assets/logo.png`](assets/logo.png), [`assets/icon.png`](assets/icon.png))

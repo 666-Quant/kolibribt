@@ -56,8 +56,12 @@ fn chicago_offset_secs(utc_secs: i64) -> i64 {
         (nth_sunday(year, 4, 1), last_sunday(year, 10))
     };
     let start_utc = start_day * 86400 + 8 * 3600; // 02:00 CST
-    let end_utc = end_day * 86400 + 7 * 3600;     // 02:00 CDT
-    if utc_secs >= start_utc && utc_secs < end_utc { -5 * 3600 } else { -6 * 3600 }
+    let end_utc = end_day * 86400 + 7 * 3600; // 02:00 CDT
+    if utc_secs >= start_utc && utc_secs < end_utc {
+        -5 * 3600
+    } else {
+        -6 * 3600
+    }
 }
 
 #[no_mangle]
@@ -74,7 +78,9 @@ pub unsafe extern "C" fn kbt_trading_day_chicago(
         *out_nd = 0;
         return 0;
     }
-    if roll_hour < 0 || roll_hour > 23 { return 1; }
+    if !(0..=23).contains(&roll_hour) {
+        return 1;
+    }
     let ts_s = std::slice::from_raw_parts(ts, n);
     let ids = std::slice::from_raw_parts_mut(out_ids, n);
     let ns_per_day: i64 = 86_400_000_000_000;
@@ -87,17 +93,23 @@ pub unsafe extern "C" fn kbt_trading_day_chicago(
         let utc_sec = t.div_euclid(1_000_000_000);
         let udays = utc_sec.div_euclid(86400);
         let (year, _, _) = civil_from_days(udays);
-        if !(2007..=2099).contains(&year) { return 1; }
+        if !(2007..=2099).contains(&year) {
+            return 1;
+        }
         // pandas subtracts a Timedelta from the tz-aware timestamp as elapsed
         // time (UTC instant), then removes the timezone and normalises the date.
         let shifted_utc_ns = t - roll_ns;
         let shifted_utc_sec = shifted_utc_ns.div_euclid(1_000_000_000);
         let (syear, _, _) = civil_from_days(shifted_utc_sec.div_euclid(86400));
-        if !(2007..=2099).contains(&syear) { return 1; }
+        if !(2007..=2099).contains(&syear) {
+            return 1;
+        }
         let off = chicago_offset_secs(shifted_utc_sec);
         let shifted_local_ns = shifted_utc_ns + off * 1_000_000_000;
         let day = shifted_local_ns.div_euclid(ns_per_day);
-        if i > 0 && day < prev_day { return 1; }
+        if i > 0 && day < prev_day {
+            return 1;
+        }
         if day != prev_day {
             if nd > 0 {
                 *out_day_end.add(nd - 1) = (i - 1) as i64;

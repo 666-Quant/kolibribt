@@ -10,12 +10,19 @@ fn par_workers(n: usize) -> usize {
     if n < 32768 {
         1
     } else {
-        std::thread::available_parallelism().map(|v| v.get()).unwrap_or(1).min(8)
+        std::thread::available_parallelism()
+            .map(|v| v.get())
+            .unwrap_or(1)
+            .min(8)
     }
 }
 
 fn parallel_chunks(out_len: usize, workers: usize) -> usize {
-    if workers <= 1 || out_len == 0 { out_len.max(1) } else { (out_len + workers - 1) / workers }
+    if workers <= 1 || out_len == 0 {
+        out_len.max(1)
+    } else {
+        (out_len + workers - 1) / workers
+    }
 }
 
 pub fn microprice_core(bid: &[f64], ask: &[f64], bsz: &[f64], asz: &[f64], out: &mut [f64]) {
@@ -31,8 +38,11 @@ pub fn microprice_core(bid: &[f64], ask: &[f64], bsz: &[f64], asz: &[f64], out: 
             scope.spawn(move || {
                 let len = ochunk.len();
                 crate::simd::microprice(
-                    &bid[start..start + len], &ask[start..start + len],
-                    &bsz[start..start + len], &asz[start..start + len], ochunk,
+                    &bid[start..start + len],
+                    &ask[start..start + len],
+                    &bsz[start..start + len],
+                    &asz[start..start + len],
+                    ochunk,
                 );
             });
         }
@@ -57,7 +67,13 @@ pub fn imbalance_core(bs: &[f64], az: &[f64], out: &mut [f64]) {
     });
 }
 
-pub fn depth_imbalance_core(bid_sz: &[f64], ask_sz: &[f64], n: usize, levels: usize, out: &mut [f64]) {
+pub fn depth_imbalance_core(
+    bid_sz: &[f64],
+    ask_sz: &[f64],
+    n: usize,
+    levels: usize,
+    out: &mut [f64],
+) {
     let workers = par_workers(n);
     let compute = |i: usize| -> f64 {
         let mut bs = 0.0;
@@ -74,10 +90,16 @@ pub fn depth_imbalance_core(bid_sz: &[f64], ask_sz: &[f64], n: usize, levels: us
             }
         }
         let denom = bs + azs;
-        if denom > 0.0 { (bs - azs) / denom } else { 0.0 }
+        if denom > 0.0 {
+            (bs - azs) / denom
+        } else {
+            0.0
+        }
     };
     if workers <= 1 {
-        for i in 0..n { out[i] = compute(i); }
+        for i in 0..n {
+            out[i] = compute(i);
+        }
         return;
     }
     let chunk = parallel_chunks(n, workers);
@@ -99,22 +121,34 @@ pub fn ofi_core(bid: &[f64], ask: &[f64], bsz: &[f64], asz: &[f64], out: &mut [f
         return;
     }
     let compute = |i: usize| -> f64 {
-        if i == 0 { return 0.0; }
+        if i == 0 {
+            return 0.0;
+        }
         let pb = bid[i - 1];
         let pa = ask[i - 1];
         let b = bid[i];
         let a = ask[i];
         let mut db = 0.0;
-        if b >= pb { db += bsz[i]; }
-        if b <= pb { db -= bsz[i - 1]; }
+        if b >= pb {
+            db += bsz[i];
+        }
+        if b <= pb {
+            db -= bsz[i - 1];
+        }
         let mut da = 0.0;
-        if a <= pa { da += asz[i]; }
-        if a >= pa { da -= asz[i - 1]; }
+        if a <= pa {
+            da += asz[i];
+        }
+        if a >= pa {
+            da -= asz[i - 1];
+        }
         db - da
     };
     let workers = par_workers(n);
     if workers <= 1 {
-        for i in 0..n { out[i] = compute(i); }
+        for i in 0..n {
+            out[i] = compute(i);
+        }
         return;
     }
     let chunk = parallel_chunks(n, workers);
@@ -170,12 +204,18 @@ pub fn trade_flow_imbalance_core(size: &[f64], side: &[f64], window: usize, out:
     let w = window.max(1);
     let workers = par_workers(n);
     let compute = |i: usize| -> f64 {
-        let lo = if i + 1 >= w { i + 1 - w } else { 0 };
+        let lo = (i + 1).saturating_sub(w);
         let denom = pt[i + 1] - pt[lo];
-        if denom > 0.0 { (ps[i + 1] - ps[lo]) / denom } else { 0.0 }
+        if denom > 0.0 {
+            (ps[i + 1] - ps[lo]) / denom
+        } else {
+            0.0
+        }
     };
     if workers <= 1 {
-        for i in 0..n { out[i] = compute(i); }
+        for i in 0..n {
+            out[i] = compute(i);
+        }
         return;
     }
     let chunk = parallel_chunks(n, workers);
@@ -209,7 +249,12 @@ pub fn spread_ticks_core(bid: &[f64], ask: &[f64], tick_size: f64, out: &mut [f6
             let start = ci * chunk;
             scope.spawn(move || {
                 let len = ochunk.len();
-                crate::simd::spread_ticks(&bid[start..start + len], &ask[start..start + len], tick_size, ochunk);
+                crate::simd::spread_ticks(
+                    &bid[start..start + len],
+                    &ask[start..start + len],
+                    tick_size,
+                    ochunk,
+                );
             });
         }
     });
@@ -333,10 +378,18 @@ pub unsafe fn simulate_quotes_core(
         if pending_dir != 0 && pending_at == i64i {
             let fill = if pending_dir > 0 {
                 let (p, _f) = depth_vwap_row(ask_px, ask_sz, i, levels, qty);
-                if p > 0.0 { p + slip } else { ask0 + slip }
+                if p > 0.0 {
+                    p + slip
+                } else {
+                    ask0 + slip
+                }
             } else {
                 let (p, _f) = depth_vwap_row(bid_px, bid_sz, i, levels, qty);
-                if p > 0.0 { p - slip } else { bid0 - slip }
+                if p > 0.0 {
+                    p - slip
+                } else {
+                    bid0 - slip
+                }
             };
             pos = pending_dir;
             entry_px = fill;
@@ -346,19 +399,39 @@ pub unsafe fn simulate_quotes_core(
             entry_fee = fee_per_side_usd * abs_contracts;
             cash -= entry_fee;
             stop_px = if stop_ticks > 0.0 {
-                if pos > 0 { fill - stop_ticks * tick_size } else { fill + stop_ticks * tick_size }
-            } else { 0.0 };
+                if pos > 0 {
+                    fill - stop_ticks * tick_size
+                } else {
+                    fill + stop_ticks * tick_size
+                }
+            } else {
+                0.0
+            };
             target_px = if target_ticks > 0.0 {
-                if pos > 0 { fill + target_ticks * tick_size } else { fill - target_ticks * tick_size }
-            } else { 0.0 };
+                if pos > 0 {
+                    fill + target_ticks * tick_size
+                } else {
+                    fill - target_ticks * tick_size
+                }
+            } else {
+                0.0
+            };
             filled_this_event = true;
         } else if pending_exit && pending_exit_at == i64i && pos != 0 {
             let fill = if pos > 0 {
                 let (p, _f) = depth_vwap_row(bid_px, bid_sz, i, levels, abs_contracts);
-                if p > 0.0 { p - slip } else { bid0 - slip }
+                if p > 0.0 {
+                    p - slip
+                } else {
+                    bid0 - slip
+                }
             } else {
                 let (p, _f) = depth_vwap_row(ask_px, ask_sz, i, levels, abs_contracts);
-                if p > 0.0 { p + slip } else { ask0 + slip }
+                if p > 0.0 {
+                    p + slip
+                } else {
+                    ask0 + slip
+                }
             };
             let exit_fee = fee_per_side_usd * abs_contracts;
             let gross = (fill - entry_px) * (pos as f64) * multiplier * abs_contracts;
@@ -385,13 +458,17 @@ pub unsafe fn simulate_quotes_core(
                     (bid0 - slip, 1)
                 } else if target_ticks > 0.0 && bid0 >= target_px {
                     (target_px, 2)
-                } else { (0.0, 0) }
+                } else {
+                    (0.0, 0)
+                }
             } else {
                 if stop_ticks > 0.0 && ask0 >= stop_px {
                     (ask0 + slip, 1)
                 } else if target_ticks > 0.0 && ask0 <= target_px {
                     (target_px, 2)
-                } else { (0.0, 0) }
+                } else {
+                    (0.0, 0)
+                }
             };
             if reason != 0 {
                 let exit_fee = fee_per_side_usd * abs_contracts;
@@ -422,11 +499,13 @@ pub unsafe fn simulate_quotes_core(
                 pending_dir = -1;
                 pending_at = i64i + 1 + latency_events as i64;
             }
-        } else if pos != 0 && !pending_exit && !exited_bracket {
-            if (pos > 0 && lx_s[i] != 0) || (pos < 0 && sx_s[i] != 0) {
-                pending_exit = true;
-                pending_exit_at = i64i + 1 + latency_events as i64;
-            }
+        } else if pos != 0
+            && !pending_exit
+            && !exited_bracket
+            && ((pos > 0 && lx_s[i] != 0) || (pos < 0 && sx_s[i] != 0))
+        {
+            pending_exit = true;
+            pending_exit_at = i64i + 1 + latency_events as i64;
         }
 
         let mut eq = cash;
@@ -439,10 +518,14 @@ pub unsafe fn simulate_quotes_core(
         } else {
             if peak > 0.0 {
                 let dd = (peak - eq) / peak * 100.0;
-                if dd > max_dd { max_dd = dd; }
+                if dd > max_dd {
+                    max_dd = dd;
+                }
             }
             let dur = i64i - peak_i;
-            if dur > max_dd_dur { max_dd_dur = dur; }
+            if dur > max_dd_dur {
+                max_dd_dur = dur;
+            }
         }
         if day_k < nd && i64i == day_end[day_k] {
             out_day_eq[day_k] = eq / init_cash;
@@ -469,14 +552,20 @@ pub unsafe fn simulate_quotes_core(
             peak_i = (n - 1) as i64;
         } else if peak > 0.0 {
             let dd = (peak - eq) / peak * 100.0;
-            if dd > max_dd { max_dd = dd; }
+            if dd > max_dd {
+                max_dd = dd;
+            }
         }
         let _ = peak_i;
         if nd > 0 && day_end[nd - 1] == (n - 1) as i64 {
             out_day_eq[nd - 1] = eq / init_cash;
         }
     }
-    QuoteSimResult { n_trades: nt, max_dd_pct: max_dd, max_dd_dur }
+    QuoteSimResult {
+        n_trades: nt,
+        max_dd_pct: max_dd,
+        max_dd_dur,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -496,8 +585,21 @@ unsafe fn m_f64<'a>(p: *mut f64, n: usize) -> &'a mut [f64] {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn kbt_microprice(bid: *const f64, ask: *const f64, bsz: *const f64, asz: *const f64, n: usize, out: *mut f64) {
-    microprice_core(s_f64(bid, n), s_f64(ask, n), s_f64(bsz, n), s_f64(asz, n), m_f64(out, n));
+pub unsafe extern "C" fn kbt_microprice(
+    bid: *const f64,
+    ask: *const f64,
+    bsz: *const f64,
+    asz: *const f64,
+    n: usize,
+    out: *mut f64,
+) {
+    microprice_core(
+        s_f64(bid, n),
+        s_f64(ask, n),
+        s_f64(bsz, n),
+        s_f64(asz, n),
+        m_f64(out, n),
+    );
 }
 
 #[no_mangle]
@@ -506,37 +608,89 @@ pub unsafe extern "C" fn kbt_obi(bsz: *const f64, asz: *const f64, n: usize, out
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn kbt_depth_imbalance(bid_sz: *const f64, ask_sz: *const f64, n: usize, levels: usize, out: *mut f64) {
-    depth_imbalance_core(s_f64(bid_sz, n * levels), s_f64(ask_sz, n * levels), n, levels, m_f64(out, n));
+pub unsafe extern "C" fn kbt_depth_imbalance(
+    bid_sz: *const f64,
+    ask_sz: *const f64,
+    n: usize,
+    levels: usize,
+    out: *mut f64,
+) {
+    depth_imbalance_core(
+        s_f64(bid_sz, n * levels),
+        s_f64(ask_sz, n * levels),
+        n,
+        levels,
+        m_f64(out, n),
+    );
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn kbt_ofi(bid: *const f64, ask: *const f64, bsz: *const f64, asz: *const f64, n: usize, out: *mut f64) {
-    ofi_core(s_f64(bid, n), s_f64(ask, n), s_f64(bsz, n), s_f64(asz, n), m_f64(out, n));
+pub unsafe extern "C" fn kbt_ofi(
+    bid: *const f64,
+    ask: *const f64,
+    bsz: *const f64,
+    asz: *const f64,
+    n: usize,
+    out: *mut f64,
+) {
+    ofi_core(
+        s_f64(bid, n),
+        s_f64(ask, n),
+        s_f64(bsz, n),
+        s_f64(asz, n),
+        m_f64(out, n),
+    );
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn kbt_trade_delta(size: *const f64, side: *const f64, n: usize, out: *mut f64) {
+pub unsafe extern "C" fn kbt_trade_delta(
+    size: *const f64,
+    side: *const f64,
+    n: usize,
+    out: *mut f64,
+) {
     trade_delta_core(s_f64(size, n), s_f64(side, n), m_f64(out, n));
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn kbt_trade_flow_imbalance(size: *const f64, side: *const f64, n: usize, window: usize, out: *mut f64) {
+pub unsafe extern "C" fn kbt_trade_flow_imbalance(
+    size: *const f64,
+    side: *const f64,
+    n: usize,
+    window: usize,
+    out: *mut f64,
+) {
     trade_flow_imbalance_core(s_f64(size, n), s_f64(side, n), window, m_f64(out, n));
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn kbt_spread_ticks(bid: *const f64, ask: *const f64, n: usize, tick_size: f64, out: *mut f64) {
+pub unsafe extern "C" fn kbt_spread_ticks(
+    bid: *const f64,
+    ask: *const f64,
+    n: usize,
+    tick_size: f64,
+    out: *mut f64,
+) {
     spread_ticks_core(s_f64(bid, n), s_f64(ask, n), tick_size, m_f64(out, n));
 }
 
-
 #[allow(clippy::too_many_arguments)]
 unsafe fn l2_row_features_core(
-    bpx: &[f64], bsz: &[f64], apx: &[f64], asz: &[f64],
-    n: usize, levels: usize, tick_size: f64,
-    mid_o: &mut [f64], mp_o: &mut [f64], dev_o: &mut [f64], spread_o: &mut [f64],
-    st_o: &mut [f64], obi_o: &mut [f64], depth_o: &mut [f64], ofi_o: &mut [f64],
+    bpx: &[f64],
+    bsz: &[f64],
+    apx: &[f64],
+    asz: &[f64],
+    n: usize,
+    levels: usize,
+    tick_size: f64,
+    mid_o: &mut [f64],
+    mp_o: &mut [f64],
+    dev_o: &mut [f64],
+    spread_o: &mut [f64],
+    st_o: &mut [f64],
+    obi_o: &mut [f64],
+    depth_o: &mut [f64],
+    ofi_o: &mut [f64],
 ) {
     let tick_ok = !(tick_size <= 0.0);
     for i in 0..n {
@@ -552,7 +706,11 @@ unsafe fn l2_row_features_core(
         st_o[i] = if tick_ok { sp / tick_size } else { 0.0 };
         let denom = bs + az;
         let valid = denom > 0.0 && denom.is_finite();
-        let mp = if valid { (b * az + a * bs) / denom } else { mid };
+        let mp = if valid {
+            (b * az + a * bs) / denom
+        } else {
+            mid
+        };
         mp_o[i] = mp;
         dev_o[i] = mp - mid;
         obi_o[i] = if valid { (bs - az) / denom } else { 0.0 };
@@ -560,12 +718,20 @@ unsafe fn l2_row_features_core(
         let mut asum = 0.0f64;
         for l in 0..levels {
             let v = bsz[base + l];
-            if v.is_finite() && v > 0.0 { bsum += v; }
+            if v.is_finite() && v > 0.0 {
+                bsum += v;
+            }
             let v = asz[base + l];
-            if v.is_finite() && v > 0.0 { asum += v; }
+            if v.is_finite() && v > 0.0 {
+                asum += v;
+            }
         }
         let dden = bsum + asum;
-        depth_o[i] = if dden > 0.0 { (bsum - asum) / dden } else { 0.0 };
+        depth_o[i] = if dden > 0.0 {
+            (bsum - asum) / dden
+        } else {
+            0.0
+        };
         let ofi = if i == 0 {
             0.0
         } else {
@@ -575,11 +741,19 @@ unsafe fn l2_row_features_core(
             let pbs = bsz[prev];
             let pas = asz[prev];
             let mut db = 0.0;
-            if b >= pb { db += bs; }
-            if b <= pb { db -= pbs; }
+            if b >= pb {
+                db += bs;
+            }
+            if b <= pb {
+                db -= pbs;
+            }
             let mut da = 0.0;
-            if a <= pa { da += az; }
-            if a >= pa { da -= pas; }
+            if a <= pa {
+                da += az;
+            }
+            if a >= pa {
+                da -= pas;
+            }
             db - da
         };
         ofi_o[i] = ofi;
@@ -589,14 +763,31 @@ unsafe fn l2_row_features_core(
 #[allow(clippy::too_many_arguments)]
 #[no_mangle]
 pub unsafe extern "C" fn kbt_l2_features(
-    bid_px: *const f64, bid_sz: *const f64, ask_px: *const f64, ask_sz: *const f64,
-    n: usize, levels: usize, tick_size: f64,
-    trade_size: *const f64, trade_side: *const f64, has_trade: i32, window: usize,
-    out_mid: *mut f64, out_mp: *mut f64, out_dev: *mut f64, out_spread: *mut f64,
-    out_spread_ticks: *mut f64, out_obi: *mut f64, out_depth: *mut f64, out_ofi: *mut f64,
-    out_tfi: *mut f64, out_delta: *mut f64,
+    bid_px: *const f64,
+    bid_sz: *const f64,
+    ask_px: *const f64,
+    ask_sz: *const f64,
+    n: usize,
+    levels: usize,
+    tick_size: f64,
+    trade_size: *const f64,
+    trade_side: *const f64,
+    has_trade: i32,
+    window: usize,
+    out_mid: *mut f64,
+    out_mp: *mut f64,
+    out_dev: *mut f64,
+    out_spread: *mut f64,
+    out_spread_ticks: *mut f64,
+    out_obi: *mut f64,
+    out_depth: *mut f64,
+    out_ofi: *mut f64,
+    out_tfi: *mut f64,
+    out_delta: *mut f64,
 ) {
-    if n == 0 || levels == 0 { return; }
+    if n == 0 || levels == 0 {
+        return;
+    }
     let bpx = s_f64(bid_px, n * levels);
     let bsz = s_f64(bid_sz, n * levels);
     let apx = s_f64(ask_px, n * levels);
@@ -610,8 +801,8 @@ pub unsafe extern "C" fn kbt_l2_features(
     let depth_o = m_f64(out_depth, n);
     let ofi_o = m_f64(out_ofi, n);
     l2_row_features_core(
-        bpx, bsz, apx, asz, n, levels, tick_size,
-        mid_o, mp_o, dev_o, spread_o, st_o, obi_o, depth_o, ofi_o,
+        bpx, bsz, apx, asz, n, levels, tick_size, mid_o, mp_o, dev_o, spread_o, st_o, obi_o,
+        depth_o, ofi_o,
     );
     if has_trade != 0 && !trade_size.is_null() && !trade_side.is_null() {
         let ts = s_f64(trade_size, n);
@@ -623,8 +814,14 @@ pub unsafe extern "C" fn kbt_l2_features(
 
 #[no_mangle]
 pub unsafe extern "C" fn kbt_depth_vwap(
-    px: *const f64, sz: *const f64, n: usize, levels: usize, qty: f64,
-    side_buy: i32, out_px: *mut f64, out_fill: *mut f64,
+    px: *const f64,
+    sz: *const f64,
+    n: usize,
+    levels: usize,
+    qty: f64,
+    side_buy: i32,
+    out_px: *mut f64,
+    out_fill: *mut f64,
 ) {
     let p = s_f64(px, n * levels);
     let s = s_f64(sz, n * levels);
@@ -640,28 +837,69 @@ pub unsafe extern "C" fn kbt_depth_vwap(
 
 #[no_mangle]
 pub unsafe extern "C" fn kbt_simulate_quotes(
-    bid_px: *const f64, bid_sz: *const f64, ask_px: *const f64, ask_sz: *const f64,
-    n: usize, levels: usize,
-    le: *const u8, lx: *const u8, se: *const u8, sx: *const u8,
-    day_end: *const i64, nd: usize,
-    tick_size: f64, contracts: f64, stop_ticks: f64, target_ticks: f64,
-    slippage_ticks: i32, latency_events: i32, fee_per_side_usd: f64, multiplier: f64, init_cash: f64,
-    out_day_eq: *mut f64, out_pnls: *mut f64, out_entry_idx: *mut i64, out_exit_idx: *mut i64,
-    out_side: *mut i32, out_reason: *mut i32, out_entry_px: *mut f64, out_exit_px: *mut f64,
-    cap: usize, out_nt: *mut i64, out_dd: *mut f64, out_dur: *mut i64,
+    bid_px: *const f64,
+    bid_sz: *const f64,
+    ask_px: *const f64,
+    ask_sz: *const f64,
+    n: usize,
+    levels: usize,
+    le: *const u8,
+    lx: *const u8,
+    se: *const u8,
+    sx: *const u8,
+    day_end: *const i64,
+    nd: usize,
+    tick_size: f64,
+    contracts: f64,
+    stop_ticks: f64,
+    target_ticks: f64,
+    slippage_ticks: i32,
+    latency_events: i32,
+    fee_per_side_usd: f64,
+    multiplier: f64,
+    init_cash: f64,
+    out_day_eq: *mut f64,
+    out_pnls: *mut f64,
+    out_entry_idx: *mut i64,
+    out_exit_idx: *mut i64,
+    out_side: *mut i32,
+    out_reason: *mut i32,
+    out_entry_px: *mut f64,
+    out_exit_px: *mut f64,
+    cap: usize,
+    out_nt: *mut i64,
+    out_dd: *mut f64,
+    out_dur: *mut i64,
 ) {
     let r = simulate_quotes_core(
-        s_f64(bid_px, n * levels), s_f64(bid_sz, n * levels),
-        s_f64(ask_px, n * levels), s_f64(ask_sz, n * levels),
-        n, levels, le, lx, se, sx, s_i64(day_end, nd),
-        tick_size, contracts, stop_ticks, target_ticks, slippage_ticks, latency_events,
-        fee_per_side_usd, multiplier, init_cash,
-        m_f64(out_day_eq, nd), m_f64(out_pnls, cap),
+        s_f64(bid_px, n * levels),
+        s_f64(bid_sz, n * levels),
+        s_f64(ask_px, n * levels),
+        s_f64(ask_sz, n * levels),
+        n,
+        levels,
+        le,
+        lx,
+        se,
+        sx,
+        s_i64(day_end, nd),
+        tick_size,
+        contracts,
+        stop_ticks,
+        target_ticks,
+        slippage_ticks,
+        latency_events,
+        fee_per_side_usd,
+        multiplier,
+        init_cash,
+        m_f64(out_day_eq, nd),
+        m_f64(out_pnls, cap),
         std::slice::from_raw_parts_mut(out_entry_idx, cap),
         std::slice::from_raw_parts_mut(out_exit_idx, cap),
         std::slice::from_raw_parts_mut(out_side, cap),
         std::slice::from_raw_parts_mut(out_reason, cap),
-        m_f64(out_entry_px, cap), m_f64(out_exit_px, cap),
+        m_f64(out_entry_px, cap),
+        m_f64(out_exit_px, cap),
     );
     *out_nt = r.n_trades as i64;
     *out_dd = r.max_dd_pct;
@@ -713,11 +951,34 @@ mod tests {
         let mut xpx = [0.0; 10];
         let r = unsafe {
             simulate_quotes_core(
-                &bid, &bsz, &ask, &asz, n, levels,
-                le.as_ptr(), lx.as_ptr(), se.as_ptr(), sx.as_ptr(), &day_end,
-                0.25, 1.0, 0.0, 0.0, 1, 0, 0.5, 2.0, 10_000.0,
-                &mut day_eq, &mut pnls, &mut ei, &mut xi, &mut side, &mut reason,
-                &mut epx, &mut xpx,
+                &bid,
+                &bsz,
+                &ask,
+                &asz,
+                n,
+                levels,
+                le.as_ptr(),
+                lx.as_ptr(),
+                se.as_ptr(),
+                sx.as_ptr(),
+                &day_end,
+                0.25,
+                1.0,
+                0.0,
+                0.0,
+                1,
+                0,
+                0.5,
+                2.0,
+                10_000.0,
+                &mut day_eq,
+                &mut pnls,
+                &mut ei,
+                &mut xi,
+                &mut side,
+                &mut reason,
+                &mut epx,
+                &mut xpx,
             )
         };
         assert_eq!(r.n_trades, 1);

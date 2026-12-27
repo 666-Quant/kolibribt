@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.14.0
+- **Multi-symbol correctness:** calendars are aligned by the ordered union of
+  `day_labels`; missing symbol days carry equity forward with zero return.
+  Different-calendar runs use the aligned portfolio combination path; equal
+  calendars keep the native Rust same-calendar fast path.
+- **Multi-symbol walk-forward:** `strategy.walk_forward({symbol: frame}, ...)`
+  with per-window portfolio parameter selection, optional `weights`, aligned
+  train/test windows and optional flat handling when a symbol has no bars in a
+  window. Works alongside `run`/`sweep`/`random_sweep` multi-symbol APIs.
+- **Real-data golden test harness:** `benchmarks/real_data_golden.py` extracts
+  deterministic 1-second OHLC/orderflow bars from a real Sierra Chart `.scid`
+  file; `tests/test_real_data_golden.py` + `tests/real_data_golden.json`
+  validate engine stats, equity/trade hashes when `KOLIBRIBT_REAL_SCID` is set
+  to the matching local file (auto-skips without file/CI).
+- **Documented boundaries:** new root `LIMITATIONS.md` and
+  `docs/limitations.md` (linked in docs nav) cover bar/tick/L2/options,
+  portfolio, IO, rule DSL and synthetic-benchmark limitations.
+- **Quality gates and property tests:** randomized differential tests for bar
+  engine vs Python reference, rule expressions/bitsets, Black-Scholes/IV and
+  projected CSV loads; CI adds a quality job running `cargo fmt --check`,
+  `cargo clippy --all-targets -- -D warnings` and `pytest --cov` coverage XML.
+- **API reference:** expanded `docs/api.md` for all public Strategy/Result/
+  sweep/walk-forward, metrics, validation, IO, tick, options, rules/indicators,
+  reporting and low-level fast APIs.
+- **Performance (4th/5th/6th passes):** single-call Rust L2 feature bundle,
+  Parquet/Feather/CSV projection pushdown + parallel selective CSV parser,
+  Rust explicit option-premium prep/expiry payoff, vectorised/lazy trade
+  tables, Rust monthly-return/drawdown kernels, Rust per-trial validation
+  Sharpes, AVX2 exact-size dense scans/bitset prep, Rust batch sweep stats/
+  daily-return matrix, exact-size options buffers, Rust SVG tearsheet helper,
+  50-row trade preview, literal list trade rows and adaptive options model
+  pricing.
+- **Tests:** 84 pytest tests (83 pass locally without a real-data file, the
+  optional real-SCID golden test skips unless configured) and 11 Rust unit
+  tests; CI on Linux/Windows/macOS plus quality and wheel-smoke jobs.
+
 ## 0.13.1
 - Performance: cache-blocked parameter sweeps, precomputed advanced blocks,
   cached rule bitsets, O(n) rolling indicators, faster CSV/Parquet/binary IO
@@ -11,19 +47,6 @@
   `rust/Cargo.toml`, `rust/Cargo.lock` and `CHANGELOG.md`.
 - Documentation: rebuilt gh-pages site, current benchmark tables, PyPI install
   instructions, release/CI badges and project URLs for the 666-Quant account.
-- Performance (4th pass): single-call Rust L2 feature bundle, column-projection
-  pushdown for Parquet/Feather/CSV reads, Rust explicit option-premium prep and
-  expiry payoff, vectorised/lazy trade tables, Rust monthly-return and drawdown
-  episode kernels, Rust per-trial validation Sharpes, AVX2 exact-size dense
-  scans / boolean signal bitset prep; 71 pytest tests.
-- Performance (5th pass): parallel selective-field CSV parser and projection,
-  split fused L2 feature kernel with contiguous output slab, Rust batch sweep
-  stats/daily-return matrix, exact-size options trade buffers, multi-batch
-  Feather accumulation sizing; 74 pytest tests.
-- Performance (6th pass): Rust SVG tearsheet helper and 50-row trade preview,
-  literal row builders for list trade output, adaptive options model pricing
-  (shared t/exp factors for 1–3 legs, leg-parallel for 4+ legs); 76 pytest
-  tests including threaded options pricing and report parity.
 
 ## 0.13.0
 - **Legacy JIT/Python backend removed**; the native Rust core is the only

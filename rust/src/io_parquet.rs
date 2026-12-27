@@ -1,18 +1,23 @@
 //! Streaming pure-Rust Parquet / Arrow-IPC reader -> typed column table.
 use crate::io_bin::{table_to_bin, ColData, IoTable};
-use arrow_array::{Array, BooleanArray, Float32Array, Float64Array, Int32Array, Int64Array,
+use arrow_array::{
+    Array, BooleanArray, Float32Array, Float64Array, Int32Array, Int64Array,
     TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
-    TimestampSecondArray, UInt32Array, UInt64Array};
-use arrow_schema::Field;
-use parquet::arrow::ProjectionMask;
-use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    TimestampSecondArray, UInt32Array, UInt64Array,
+};
 use arrow_ipc::reader::FileReader;
+use arrow_schema::Field;
+use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use parquet::arrow::ProjectionMask;
 use std::ffi::CStr;
 use std::fs::File;
 use std::os::raw::c_char;
 
 fn is_ts_name(s: &str) -> bool {
-    matches!(s.to_ascii_lowercase().as_str(), "ts_event" | "timestamp" | "ts" | "time" | "datetime" | "date")
+    matches!(
+        s.to_ascii_lowercase().as_str(),
+        "ts_event" | "timestamp" | "ts" | "time" | "datetime" | "date"
+    )
 }
 
 struct Acc {
@@ -67,7 +72,11 @@ fn append_f64(col: &dyn Array, acc: &mut Acc) -> bool {
                     acc.f.extend(a.values().iter().map(|&v| v as f64));
                 } else {
                     for i in 0..a.len() {
-                        acc.f.push(if a.is_null(i) { f64::NAN } else { a.value(i) as f64 });
+                        acc.f.push(if a.is_null(i) {
+                            f64::NAN
+                        } else {
+                            a.value(i) as f64
+                        });
                     }
                 }
                 return true;
@@ -82,7 +91,13 @@ fn append_f64(col: &dyn Array, acc: &mut Acc) -> bool {
     if let Some(a) = col.as_any().downcast_ref::<BooleanArray>() {
         acc.f.reserve(a.len());
         for i in 0..a.len() {
-            acc.f.push(if a.is_null(i) { f64::NAN } else if a.value(i) { 1.0 } else { 0.0 });
+            acc.f.push(if a.is_null(i) {
+                f64::NAN
+            } else if a.value(i) {
+                1.0
+            } else {
+                0.0
+            });
         }
         return true;
     }
@@ -90,26 +105,52 @@ fn append_f64(col: &dyn Array, acc: &mut Acc) -> bool {
 }
 
 fn make_accs(fields: &[Field], capacity: usize) -> Vec<Acc> {
-    fields.iter().map(|f| {
-        let is_int = is_ts_name(f.name());
-        Acc {
-            name: f.name().clone(), is_int,
-            f: if is_int { Vec::new() } else { Vec::with_capacity(capacity) },
-            i: if is_int { Vec::with_capacity(capacity) } else { Vec::new() },
-            ok: true,
-        }
-    }).collect()
+    fields
+        .iter()
+        .map(|f| {
+            let is_int = is_ts_name(f.name());
+            Acc {
+                name: f.name().clone(),
+                is_int,
+                f: if is_int {
+                    Vec::new()
+                } else {
+                    Vec::with_capacity(capacity)
+                },
+                i: if is_int {
+                    Vec::with_capacity(capacity)
+                } else {
+                    Vec::new()
+                },
+                ok: true,
+            }
+        })
+        .collect()
 }
 
-fn feed_batches(fields: Vec<Field>, batches: impl Iterator<Item = Result<arrow_array::RecordBatch, String>>, capacity: usize) -> IoTable {
+fn feed_batches(
+    fields: Vec<Field>,
+    batches: impl Iterator<Item = Result<arrow_array::RecordBatch, String>>,
+    capacity: usize,
+) -> IoTable {
     let mut accs = make_accs(&fields, capacity);
     for batch in batches {
-        let Ok(batch) = batch else { continue; };
+        let Ok(batch) = batch else {
+            continue;
+        };
         for (c, acc) in accs.iter_mut().enumerate() {
-            if !acc.ok { continue; }
-            if c >= batch.num_columns() { continue; }
+            if !acc.ok {
+                continue;
+            }
+            if c >= batch.num_columns() {
+                continue;
+            }
             let col = batch.column(c).as_ref();
-            let good = if acc.is_int { append_i64(col, acc) } else { append_f64(col, acc) };
+            let good = if acc.is_int {
+                append_i64(col, acc)
+            } else {
+                append_f64(col, acc)
+            };
             if !good {
                 acc.ok = false;
                 acc.f.clear();
@@ -121,27 +162,41 @@ fn feed_batches(fields: Vec<Field>, batches: impl Iterator<Item = Result<arrow_a
     }
     let mut tbl = IoTable::new();
     for acc in accs {
-        if !acc.ok { continue; }
-        if acc.is_int { tbl.push_i64(&acc.name, acc.i); } else { tbl.push_f64(&acc.name, acc.f); }
+        if !acc.ok {
+            continue;
+        }
+        if acc.is_int {
+            tbl.push_i64(&acc.name, acc.i);
+        } else {
+            tbl.push_f64(&acc.name, acc.f);
+        }
     }
     tbl
 }
 
-
 fn single_batch_table(fields: &[Field], batch: &arrow_array::RecordBatch) -> Option<IoTable> {
     let mut tbl = IoTable::new();
     for (c, field) in fields.iter().enumerate() {
-        if c >= batch.num_columns() { return None; }
+        if c >= batch.num_columns() {
+            return None;
+        }
         let arr = batch.column(c).clone();
         let is_int = is_ts_name(field.name());
         if is_int {
             if let Some(a) = arr.as_any().downcast_ref::<Int64Array>() {
                 if a.null_count() == 0 {
-                    tbl.cols.push((field.name().clone(), ColData::ArrowI64(arr.clone())));
+                    tbl.cols
+                        .push((field.name().clone(), ColData::ArrowI64(arr.clone())));
                     continue;
                 }
             }
-            let mut acc = Acc { name: field.name().clone(), is_int: true, f: Vec::new(), i: Vec::with_capacity(arr.len()), ok: true };
+            let mut acc = Acc {
+                name: field.name().clone(),
+                is_int: true,
+                f: Vec::new(),
+                i: Vec::with_capacity(arr.len()),
+                ok: true,
+            };
             if append_i64(arr.as_ref(), &mut acc) {
                 tbl.push_i64(field.name(), acc.i);
                 continue;
@@ -150,11 +205,18 @@ fn single_batch_table(fields: &[Field], batch: &arrow_array::RecordBatch) -> Opt
         } else {
             if let Some(a) = arr.as_any().downcast_ref::<Float64Array>() {
                 if a.null_count() == 0 {
-                    tbl.cols.push((field.name().clone(), ColData::ArrowF64(arr.clone())));
+                    tbl.cols
+                        .push((field.name().clone(), ColData::ArrowF64(arr.clone())));
                     continue;
                 }
             }
-            let mut acc = Acc { name: field.name().clone(), is_int: false, f: Vec::with_capacity(arr.len()), i: Vec::new(), ok: true };
+            let mut acc = Acc {
+                name: field.name().clone(),
+                is_int: false,
+                f: Vec::with_capacity(arr.len()),
+                i: Vec::new(),
+                ok: true,
+            };
             if append_f64(arr.as_ref(), &mut acc) {
                 tbl.push_f64(field.name(), acc.f);
                 continue;
@@ -166,7 +228,9 @@ fn single_batch_table(fields: &[Field], batch: &arrow_array::RecordBatch) -> Opt
 }
 
 fn projection_indices(fields: &[Field], wanted: &[String]) -> Vec<usize> {
-    fields.iter().enumerate()
+    fields
+        .iter()
+        .enumerate()
         .filter(|(_, f)| wanted.iter().any(|w| w == f.name()))
         .map(|(i, _)| i)
         .collect()
@@ -178,8 +242,14 @@ pub fn read_parquet_table(path: &str) -> Result<IoTable, String> {
 
 pub fn read_parquet_table_proj(path: &str, wanted: Option<&[String]>) -> Result<IoTable, String> {
     let file = File::open(path).map_err(|e| format!("open: {e}"))?;
-    let builder = ParquetRecordBatchReaderBuilder::try_new(file).map_err(|e| format!("parquet: {e}"))?;
-    let all_fields: Vec<Field> = builder.schema().fields().iter().map(|f| f.as_ref().clone()).collect();
+    let builder =
+        ParquetRecordBatchReaderBuilder::try_new(file).map_err(|e| format!("parquet: {e}"))?;
+    let all_fields: Vec<Field> = builder
+        .schema()
+        .fields()
+        .iter()
+        .map(|f| f.as_ref().clone())
+        .collect();
     let indices: Vec<usize> = match wanted {
         None => (0..all_fields.len()).collect(),
         Some(names) => projection_indices(&all_fields, names),
@@ -196,7 +266,10 @@ pub fn read_parquet_table_proj(path: &str, wanted: Option<&[String]>) -> Result<
         builder.with_projection(mask)
     };
     let reader = if nrows > 0 {
-        builder.with_batch_size(nrows).build().map_err(|e| format!("reader: {e}"))?
+        builder
+            .with_batch_size(nrows)
+            .build()
+            .map_err(|e| format!("reader: {e}"))?
     } else {
         builder.build().map_err(|e| format!("reader: {e}"))?
     };
@@ -209,7 +282,9 @@ pub fn read_parquet_table_proj(path: &str, wanted: Option<&[String]>) -> Result<
             return Ok(t);
         }
     }
-    let iter = batches.into_iter().map(Ok::<arrow_array::RecordBatch, String>);
+    let iter = batches
+        .into_iter()
+        .map(Ok::<arrow_array::RecordBatch, String>);
     Ok(feed_batches(fields, iter, nrows))
 }
 
@@ -220,7 +295,12 @@ pub fn read_feather_table(path: &str) -> Result<IoTable, String> {
 pub fn read_feather_table_proj(path: &str, wanted: Option<&[String]>) -> Result<IoTable, String> {
     let file0 = File::open(path).map_err(|e| format!("open: {e}"))?;
     let reader0 = FileReader::try_new(file0, None).map_err(|e| format!("ipc: {e}"))?;
-    let all_fields: Vec<Field> = reader0.schema().fields().iter().map(|f| f.as_ref().clone()).collect();
+    let all_fields: Vec<Field> = reader0
+        .schema()
+        .fields()
+        .iter()
+        .map(|f| f.as_ref().clone())
+        .collect();
     let indices: Vec<usize> = match wanted {
         None => (0..all_fields.len()).collect(),
         Some(names) => projection_indices(&all_fields, names),
@@ -245,7 +325,9 @@ pub fn read_feather_table_proj(path: &str, wanted: Option<&[String]>) -> Result<
         }
     }
     let total_rows: usize = batches.iter().map(|b| b.num_rows()).sum();
-    let iter = batches.into_iter().map(Ok::<arrow_array::RecordBatch, String>);
+    let iter = batches
+        .into_iter()
+        .map(Ok::<arrow_array::RecordBatch, String>);
     Ok(feed_batches(fields, iter, total_rows))
 }
 
@@ -258,13 +340,37 @@ unsafe fn write_bin(bin: &[u8], out_ptr: *mut *mut u8, out_len: *mut usize) -> i
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn kbt_io_parquet_to_bin(path: *const c_char, out_ptr: *mut *mut u8, out_len: *mut usize) -> i32 {
-    let Ok(p) = CStr::from_ptr(path).to_str() else { return 3; };
-    match read_parquet_table(p) { Ok(t) => { let b = table_to_bin(&t); write_bin(&b, out_ptr, out_len) } Err(_) => 3 }
+pub unsafe extern "C" fn kbt_io_parquet_to_bin(
+    path: *const c_char,
+    out_ptr: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    let Ok(p) = CStr::from_ptr(path).to_str() else {
+        return 3;
+    };
+    match read_parquet_table(p) {
+        Ok(t) => {
+            let b = table_to_bin(&t);
+            write_bin(&b, out_ptr, out_len)
+        }
+        Err(_) => 3,
+    }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn kbt_io_feather_to_bin(path: *const c_char, out_ptr: *mut *mut u8, out_len: *mut usize) -> i32 {
-    let Ok(p) = CStr::from_ptr(path).to_str() else { return 3; };
-    match read_feather_table(p) { Ok(t) => { let b = table_to_bin(&t); write_bin(&b, out_ptr, out_len) } Err(_) => 3 }
+pub unsafe extern "C" fn kbt_io_feather_to_bin(
+    path: *const c_char,
+    out_ptr: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    let Ok(p) = CStr::from_ptr(path).to_str() else {
+        return 3;
+    };
+    match read_feather_table(p) {
+        Ok(t) => {
+            let b = table_to_bin(&t);
+            write_bin(&b, out_ptr, out_len)
+        }
+        Err(_) => 3,
+    }
 }

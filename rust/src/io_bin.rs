@@ -6,11 +6,26 @@ pub struct BinTable {
     pub data: Vec<Vec<u8>>,
     pub n: usize,
 }
+impl Default for BinTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl BinTable {
-    pub fn new() -> Self { Self { names: Vec::new(), types: Vec::new(), data: Vec::new(), n: 0 } }
+    pub fn new() -> Self {
+        Self {
+            names: Vec::new(),
+            types: Vec::new(),
+            data: Vec::new(),
+            n: 0,
+        }
+    }
     pub fn add_f64(&mut self, name: &str, vals: &[f64]) {
-        if self.n == 0 { self.n = vals.len(); }
-        self.names.push(name.to_string()); self.types.push(0);
+        if self.n == 0 {
+            self.n = vals.len();
+        }
+        self.names.push(name.to_string());
+        self.types.push(0);
         let mut b = Vec::with_capacity(vals.len() * 8);
         #[cfg(target_endian = "little")]
         unsafe {
@@ -18,12 +33,17 @@ impl BinTable {
             b.extend_from_slice(bytes);
         }
         #[cfg(not(target_endian = "little"))]
-        for v in vals { b.extend_from_slice(&v.to_le_bytes()); }
+        for v in vals {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
         self.data.push(b);
     }
     pub fn add_i64(&mut self, name: &str, vals: &[i64]) {
-        if self.n == 0 { self.n = vals.len(); }
-        self.names.push(name.to_string()); self.types.push(1);
+        if self.n == 0 {
+            self.n = vals.len();
+        }
+        self.names.push(name.to_string());
+        self.types.push(1);
         let mut b = Vec::with_capacity(vals.len() * 8);
         #[cfg(target_endian = "little")]
         unsafe {
@@ -31,7 +51,9 @@ impl BinTable {
             b.extend_from_slice(bytes);
         }
         #[cfg(not(target_endian = "little"))]
-        for v in vals { b.extend_from_slice(&v.to_le_bytes()); }
+        for v in vals {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
         self.data.push(b);
     }
     pub fn finish(self) -> Vec<u8> {
@@ -39,9 +61,17 @@ impl BinTable {
         let mut cols = Vec::new();
         for (i, name) in self.names.iter().enumerate() {
             let mut esc = String::new();
-            for ch in name.chars() { if ch == '"' { esc.push('\\'); } esc.push(ch); }
+            for ch in name.chars() {
+                if ch == '"' {
+                    esc.push('\\');
+                }
+                esc.push(ch);
+            }
             let t = if self.types[i] == 1 { "i64" } else { "f64" };
-            cols.push(format!("{{\"name\":\"{}\",\"type\":\"{}\",\"off\":{},\"n\":{}}}", esc, t, off, self.n));
+            cols.push(format!(
+                "{{\"name\":\"{}\",\"type\":\"{}\",\"off\":{},\"n\":{}}}",
+                esc, t, off, self.n
+            ));
             off += self.data[i].len();
         }
         let header = format!("{{\"n\":{},\"cols\":[{}]}}", self.n, cols.join(","));
@@ -49,7 +79,9 @@ impl BinTable {
         let mut out = Vec::with_capacity(4 + hb.len() + off);
         out.extend_from_slice(&(hb.len() as u32).to_le_bytes());
         out.extend_from_slice(hb);
-        for d in self.data { out.extend_from_slice(&d); }
+        for d in self.data {
+            out.extend_from_slice(&d);
+        }
         out
     }
 }
@@ -57,9 +89,9 @@ impl BinTable {
 // ---------------------------------------------------------------------------
 // Zero-copy typed table handle (Rust-owned column buffers)
 // ---------------------------------------------------------------------------
+use arrow_array::{Array, ArrayRef, Float64Array, Int64Array};
 use std::ffi::CStr;
 use std::os::raw::c_char;
-use arrow_array::{Array, ArrayRef, Float64Array, Int64Array};
 
 pub enum ColData {
     F64(Vec<f64>),
@@ -72,10 +104,21 @@ pub struct IoTable {
     pub cols: Vec<(String, ColData)>,
 }
 
+impl Default for IoTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl IoTable {
-    pub fn new() -> Self { Self { cols: Vec::new() } }
-    pub fn push_f64(&mut self, name: &str, vals: Vec<f64>) { self.cols.push((name.to_string(), ColData::F64(vals))); }
-    pub fn push_i64(&mut self, name: &str, vals: Vec<i64>) { self.cols.push((name.to_string(), ColData::I64(vals))); }
+    pub fn new() -> Self {
+        Self { cols: Vec::new() }
+    }
+    pub fn push_f64(&mut self, name: &str, vals: Vec<f64>) {
+        self.cols.push((name.to_string(), ColData::F64(vals)));
+    }
+    pub fn push_i64(&mut self, name: &str, vals: Vec<i64>) {
+        self.cols.push((name.to_string(), ColData::I64(vals)));
+    }
 }
 
 impl ColData {
@@ -86,17 +129,28 @@ impl ColData {
             ColData::ArrowF64(a) | ColData::ArrowI64(a) => a.len(),
         }
     }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
     pub fn as_f64(&self) -> &[f64] {
         match self {
             ColData::F64(v) => v,
-            ColData::ArrowF64(a) => a.as_any().downcast_ref::<Float64Array>().map(|x| x.values().as_ref()).unwrap_or(&[]),
+            ColData::ArrowF64(a) => a
+                .as_any()
+                .downcast_ref::<Float64Array>()
+                .map(|x| x.values().as_ref())
+                .unwrap_or(&[]),
             _ => &[],
         }
     }
     pub fn as_i64(&self) -> &[i64] {
         match self {
             ColData::I64(v) => v,
-            ColData::ArrowI64(a) => a.as_any().downcast_ref::<Int64Array>().map(|x| x.values().as_ref()).unwrap_or(&[]),
+            ColData::ArrowI64(a) => a
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .map(|x| x.values().as_ref())
+                .unwrap_or(&[]),
             _ => &[],
         }
     }
@@ -104,10 +158,16 @@ impl ColData {
         match self {
             ColData::F64(v) => v.as_ptr() as *mut std::ffi::c_void,
             ColData::I64(v) => v.as_ptr() as *mut std::ffi::c_void,
-            ColData::ArrowF64(a) => a.as_any().downcast_ref::<Float64Array>()
-                .map(|x| x.values().as_ptr() as *mut std::ffi::c_void).unwrap_or(std::ptr::null_mut()),
-            ColData::ArrowI64(a) => a.as_any().downcast_ref::<Int64Array>()
-                .map(|x| x.values().as_ptr() as *mut std::ffi::c_void).unwrap_or(std::ptr::null_mut()),
+            ColData::ArrowF64(a) => a
+                .as_any()
+                .downcast_ref::<Float64Array>()
+                .map(|x| x.values().as_ptr() as *mut std::ffi::c_void)
+                .unwrap_or(std::ptr::null_mut()),
+            ColData::ArrowI64(a) => a
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .map(|x| x.values().as_ptr() as *mut std::ffi::c_void)
+                .unwrap_or(std::ptr::null_mut()),
         }
     }
 }
@@ -126,19 +186,26 @@ pub fn table_to_bin(tbl: &IoTable) -> Vec<u8> {
 }
 
 unsafe fn cpath<'a>(p: *const c_char) -> Option<&'a str> {
-    if p.is_null() { return None; }
+    if p.is_null() {
+        return None;
+    }
     CStr::from_ptr(p).to_str().ok()
 }
 
 unsafe fn open_table(path: *const c_char, fmt: i32, wanted: Option<&[String]>) -> *mut IoTable {
-    let Some(p) = cpath(path) else { return std::ptr::null_mut(); };
+    let Some(p) = cpath(path) else {
+        return std::ptr::null_mut();
+    };
     let tbl = match fmt {
         0 => crate::io_csv::read_csv_table_proj(p, wanted),
         1 => crate::io_parquet::read_parquet_table_proj(p, wanted),
         2 => crate::io_parquet::read_feather_table_proj(p, wanted),
         _ => Err("unsupported format".to_string()),
     };
-    match tbl { Ok(t) => Box::into_raw(Box::new(t)), Err(_) => std::ptr::null_mut() }
+    match tbl {
+        Ok(t) => Box::into_raw(Box::new(t)),
+        Err(_) => std::ptr::null_mut(),
+    }
 }
 
 #[no_mangle]
@@ -151,72 +218,108 @@ pub unsafe extern "C" fn kbt_io_open(path: *const c_char, fmt: i32) -> *mut IoTa
 /// historical read-all-then-filter behaviour).
 #[no_mangle]
 pub unsafe extern "C" fn kbt_io_open_proj(
-    path: *const c_char, fmt: i32,
-    names: *const *const u8, lens: *const usize, n_names: usize,
+    path: *const c_char,
+    fmt: i32,
+    names: *const *const u8,
+    lens: *const usize,
+    n_names: usize,
 ) -> *mut IoTable {
     if n_names == 0 {
         return Box::into_raw(Box::new(IoTable::new()));
     }
-    if names.is_null() || lens.is_null() { return std::ptr::null_mut(); }
+    if names.is_null() || lens.is_null() {
+        return std::ptr::null_mut();
+    }
     let nptrs = std::slice::from_raw_parts(names, n_names);
     let nlens = std::slice::from_raw_parts(lens, n_names);
     let mut wanted = Vec::with_capacity(n_names);
     for i in 0..n_names {
-        if nptrs[i].is_null() { continue; }
+        if nptrs[i].is_null() {
+            continue;
+        }
         let raw = std::slice::from_raw_parts(nptrs[i], nlens[i]);
-        if let Ok(s) = std::str::from_utf8(raw) { wanted.push(s.to_string()); }
+        if let Ok(s) = std::str::from_utf8(raw) {
+            wanted.push(s.to_string());
+        }
     }
     open_table(path, fmt, Some(&wanted))
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn kbt_io_table_ncols(h: *const IoTable) -> usize {
-    if h.is_null() { return 0; }
+    if h.is_null() {
+        return 0;
+    }
     let t = &*h;
     t.cols.len()
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn kbt_io_col_name_ptr(h: *const IoTable, i: usize) -> *const u8 {
-    if h.is_null() { return std::ptr::null(); }
+    if h.is_null() {
+        return std::ptr::null();
+    }
     let t = &*h;
-    if i >= t.cols.len() { return std::ptr::null(); }
+    if i >= t.cols.len() {
+        return std::ptr::null();
+    }
     t.cols[i].0.as_ptr()
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn kbt_io_col_name_len(h: *const IoTable, i: usize) -> usize {
-    if h.is_null() { return 0; }
+    if h.is_null() {
+        return 0;
+    }
     let t = &*h;
-    if i >= t.cols.len() { return 0; }
+    if i >= t.cols.len() {
+        return 0;
+    }
     t.cols[i].0.len()
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn kbt_io_col_type(h: *const IoTable, i: usize) -> i32 {
-    if h.is_null() { return -1; }
+    if h.is_null() {
+        return -1;
+    }
     let t = &*h;
-    if i >= t.cols.len() { return -1; }
-    match t.cols[i].1 { ColData::F64(_) | ColData::ArrowF64(_) => 0, ColData::I64(_) | ColData::ArrowI64(_) => 1 }
+    if i >= t.cols.len() {
+        return -1;
+    }
+    match t.cols[i].1 {
+        ColData::F64(_) | ColData::ArrowF64(_) => 0,
+        ColData::I64(_) | ColData::ArrowI64(_) => 1,
+    }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn kbt_io_col_len(h: *const IoTable, i: usize) -> usize {
-    if h.is_null() { return 0; }
+    if h.is_null() {
+        return 0;
+    }
     let t = &*h;
-    if i >= t.cols.len() { return 0; }
+    if i >= t.cols.len() {
+        return 0;
+    }
     t.cols[i].1.len()
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn kbt_io_col_ptr(h: *const IoTable, i: usize) -> *mut std::ffi::c_void {
-    if h.is_null() { return std::ptr::null_mut(); }
+    if h.is_null() {
+        return std::ptr::null_mut();
+    }
     let t = &*h;
-    if i >= t.cols.len() { return std::ptr::null_mut(); }
+    if i >= t.cols.len() {
+        return std::ptr::null_mut();
+    }
     t.cols[i].1.ptr()
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn kbt_io_table_free(h: *mut IoTable) {
-    if !h.is_null() { drop(Box::from_raw(h)); }
+    if !h.is_null() {
+        drop(Box::from_raw(h));
+    }
 }

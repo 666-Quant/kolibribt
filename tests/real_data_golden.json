@@ -1,0 +1,31 @@
+{
+  "expected": {
+    "equity_sha256": "388bd75b9916a01fd5a9b1b80757859b68cb4f9769e8a8d44e6d04d543003c50",
+    "final_equity": 0.9830306918491858,
+    "first_day": "2026-01-11",
+    "last_day": "2026-11-25",
+    "max_drawdown_duration_bars": 2276,
+    "max_drawdown_pct": 1.7139852933282906,
+    "n_bars": 2278,
+    "n_days": 126,
+    "n_trades": 1300,
+    "pnls_sha256": "02ba2615535b57b01baf44ae49dd7b82ee186dffacc06fe0a844a397efbe4c29",
+    "sum_pnls": -1696.930811443266,
+    "trades_sha256": "da795c19876cbedbe93457c9908a3e3b497cdcfd8f226eb3c4c79aa62612d309"
+  },
+  "record_sha256": "c34328003875ad877f7e577915051a46e6114aa37d4dda122111a6ffdd4ea0af",
+  "records": 3000,
+  "source_file": "GCH27-COMEX.scid",
+  "source_format": "sierra_scid",
+  "strategy": {
+    "fee_frac": 5e-05,
+    "long_entry": "flow > 0.5",
+    "long_exit": "flow < 0.0",
+    "short_entry": "flow < -0.5",
+    "short_exit": "flow > 0.0",
+    "slip_frac": 2e-05,
+    "stop_ticks": 4,
+    "target_ticks": 8,
+    "tick_size": 0.1
+  }
+}

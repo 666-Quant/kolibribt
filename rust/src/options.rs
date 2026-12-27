@@ -23,9 +23,17 @@ pub fn bs_price_one(s: f64, k: f64, t: f64, r: f64, sigma: f64, q: f64, is_call:
     }
     if t <= 0.0 || sigma <= 0.0 {
         if t <= 0.0 {
-            return if is_call { (s - k).max(0.0) } else { (k - s).max(0.0) };
+            return if is_call {
+                (s - k).max(0.0)
+            } else {
+                (k - s).max(0.0)
+            };
         }
-        return if is_call { (s - k).max(0.0) } else { (k - s).max(0.0) };
+        return if is_call {
+            (s - k).max(0.0)
+        } else {
+            (k - s).max(0.0)
+        };
     }
     let sqrt_t = t.sqrt();
     let d1 = ((s / k).ln() + (r - q + 0.5 * sigma * sigma) * t) / (sigma * sqrt_t);
@@ -51,8 +59,16 @@ pub fn bs_price_one(s: f64, k: f64, t: f64, r: f64, sigma: f64, q: f64, is_call:
 
 #[inline]
 fn bs_price_precomp(
-    s: f64, k: f64, t: f64, sqrt_t: f64, disc_q: f64, disc_r: f64,
-    sigma: f64, r: f64, q: f64, is_call: bool,
+    s: f64,
+    k: f64,
+    t: f64,
+    sqrt_t: f64,
+    disc_q: f64,
+    disc_r: f64,
+    sigma: f64,
+    r: f64,
+    q: f64,
+    is_call: bool,
 ) -> f64 {
     if !(s.is_finite() && k.is_finite() && t.is_finite() && r.is_finite() && sigma.is_finite()) {
         return f64::NAN;
@@ -61,7 +77,11 @@ fn bs_price_precomp(
         return f64::NAN;
     }
     if t <= 0.0 || sigma <= 0.0 {
-        return if is_call { (s - k).max(0.0) } else { (k - s).max(0.0) };
+        return if is_call {
+            (s - k).max(0.0)
+        } else {
+            (k - s).max(0.0)
+        };
     }
     let d1 = ((s / k).ln() + (r - q + 0.5 * sigma * sigma) * t) / (sigma * sqrt_t);
     let d2 = d1 - sigma * sqrt_t;
@@ -84,9 +104,21 @@ fn bs_price_precomp(
 
 #[allow(clippy::too_many_arguments)]
 unsafe fn model_prices_range(
-    s: &[f64], strikes: &[f64], is_call: &[u8], vols: &[f64], expiries: &[i64],
-    n_legs: usize, n: usize, rate: f64, dividend: f64, periods_per_year: f64,
-    t_ov: Option<&[f64]>, shared_t: bool, out: *mut f64, start: usize, end: usize,
+    s: &[f64],
+    strikes: &[f64],
+    is_call: &[u8],
+    vols: &[f64],
+    expiries: &[i64],
+    n_legs: usize,
+    n: usize,
+    rate: f64,
+    dividend: f64,
+    periods_per_year: f64,
+    t_ov: Option<&[f64]>,
+    shared_t: bool,
+    out: *mut f64,
+    start: usize,
+    end: usize,
 ) {
     const BLOCK: usize = 8192;
     if shared_t {
@@ -119,10 +151,20 @@ unsafe fn model_prices_range(
                     let i = b + j;
                     let v = if i < e {
                         bs_price_precomp(
-                            s[i], strike, t_buf[j], sqrt_buf[j], dq_buf[j], dr_buf[j],
-                            vol, rate, dividend, ic,
+                            s[i],
+                            strike,
+                            t_buf[j],
+                            sqrt_buf[j],
+                            dq_buf[j],
+                            dr_buf[j],
+                            vol,
+                            rate,
+                            dividend,
+                            ic,
                         )
-                    } else { iv };
+                    } else {
+                        iv
+                    };
                     *out.add(k * n + i) = v;
                 }
             }
@@ -154,10 +196,20 @@ unsafe fn model_prices_range(
                     let i = b + j;
                     let v = if i < e {
                         bs_price_precomp(
-                            s[i], strike, t_buf[j], sqrt_buf[j], dq_buf[j], dr_buf[j],
-                            vol, rate, dividend, ic,
+                            s[i],
+                            strike,
+                            t_buf[j],
+                            sqrt_buf[j],
+                            dq_buf[j],
+                            dr_buf[j],
+                            vol,
+                            rate,
+                            dividend,
+                            ic,
                         )
-                    } else { iv };
+                    } else {
+                        iv
+                    };
                     *out.add(k * n + i) = v;
                 }
                 b += len;
@@ -175,15 +227,38 @@ pub struct Greeks {
 }
 
 pub fn bs_greeks_one(s: f64, k: f64, t: f64, r: f64, sigma: f64, q: f64, is_call: bool) -> Greeks {
-    if !(s.is_finite() && k.is_finite() && t.is_finite() && r.is_finite() && sigma.is_finite()) || s <= 0.0 || k <= 0.0 {
+    if !(s.is_finite() && k.is_finite() && t.is_finite() && r.is_finite() && sigma.is_finite())
+        || s <= 0.0
+        || k <= 0.0
+    {
         let n = f64::NAN;
-        return Greeks { delta: n, gamma: n, vega: n, theta: n, rho: n };
+        return Greeks {
+            delta: n,
+            gamma: n,
+            vega: n,
+            theta: n,
+            rho: n,
+        };
     }
     if t <= 0.0 || sigma <= 0.0 {
         let delta = if is_call {
-            if s > k { 1.0 } else { 0.0 }
-        } else if s < k { -1.0 } else { 0.0 };
-        return Greeks { delta, gamma: 0.0, vega: 0.0, theta: 0.0, rho: 0.0 };
+            if s > k {
+                1.0
+            } else {
+                0.0
+            }
+        } else if s < k {
+            -1.0
+        } else {
+            0.0
+        };
+        return Greeks {
+            delta,
+            gamma: 0.0,
+            vega: 0.0,
+            theta: 0.0,
+            rho: 0.0,
+        };
     }
     let sqrt_t = t.sqrt();
     let d1 = ((s / k).ln() + (r - q + 0.5 * sigma * sigma) * t) / (sigma * sqrt_t);
@@ -193,26 +268,40 @@ pub fn bs_greeks_one(s: f64, k: f64, t: f64, r: f64, sigma: f64, q: f64, is_call
     let pdf = norm_pdf(d1);
     let disc_q = (-q * t).exp();
     let disc_r = (-r * t).exp();
-    let delta;
-    let theta;
-    let rho;
-    if is_call {
-        delta = disc_q * nd1;
-        theta = -s * disc_q * pdf * sigma / (2.0 * sqrt_t) - r * k * disc_r * nd2 + q * s * disc_q * nd1;
-        rho = k * t * disc_r * nd2;
+    let (delta, theta, rho) = if is_call {
+        (
+            disc_q * nd1,
+            -s * disc_q * pdf * sigma / (2.0 * sqrt_t) - r * k * disc_r * nd2
+                + q * s * disc_q * nd1,
+            k * t * disc_r * nd2,
+        )
     } else {
-        delta = disc_q * (nd1 - 1.0);
-        theta = -s * disc_q * pdf * sigma / (2.0 * sqrt_t) + r * k * disc_r * norm_cdf(-d2) - q * s * disc_q * norm_cdf(-d1);
-        rho = -k * t * disc_r * norm_cdf(-d2);
-    }
+        (
+            disc_q * (nd1 - 1.0),
+            -s * disc_q * pdf * sigma / (2.0 * sqrt_t) + r * k * disc_r * norm_cdf(-d2)
+                - q * s * disc_q * norm_cdf(-d1),
+            -k * t * disc_r * norm_cdf(-d2),
+        )
+    };
     let gamma = disc_q * pdf / (s * sigma * sqrt_t);
     let vega = s * disc_q * pdf * sqrt_t;
-    Greeks { delta, gamma, vega, theta, rho }
+    Greeks {
+        delta,
+        gamma,
+        vega,
+        theta,
+        rho,
+    }
 }
 
 #[inline]
 fn bs_vega_scalar(s: f64, k: f64, t: f64, r: f64, sigma: f64, q: f64) -> f64 {
-    if !(s.is_finite() && k.is_finite() && t.is_finite() && r.is_finite() && sigma.is_finite()) || s <= 0.0 || k <= 0.0 || t <= 0.0 || sigma <= 0.0 {
+    if !(s.is_finite() && k.is_finite() && t.is_finite() && r.is_finite() && sigma.is_finite())
+        || s <= 0.0
+        || k <= 0.0
+        || t <= 0.0
+        || sigma <= 0.0
+    {
         return 0.0;
     }
     let sqrt_t = t.sqrt();
@@ -295,7 +384,7 @@ pub struct OptionSimResult {
 
 #[allow(clippy::too_many_arguments)]
 pub fn simulate_options_core(
-    premiums: &[f64],      // leg-major [n_legs * n]
+    premiums: &[f64], // leg-major [n_legs * n]
     signs: &[i32],
     qty_abs: &[f64],
     mults: &[f64],
@@ -335,8 +424,16 @@ pub fn simulate_options_core(
         let sign = signs[k] as f64;
         let qm = qty_abs[k] * mults[k];
         let w = sign * qm;
-        let entry_factor = if signs[k] > 0 { 1.0 + slippage_frac } else { 1.0 - slippage_frac };
-        let exit_factor = if signs[k] > 0 { 1.0 - slippage_frac } else { 1.0 + slippage_frac };
+        let entry_factor = if signs[k] > 0 {
+            1.0 + slippage_frac
+        } else {
+            1.0 - slippage_frac
+        };
+        let exit_factor = if signs[k] > 0 {
+            1.0 - slippage_frac
+        } else {
+            1.0 + slippage_frac
+        };
         w_plain[k] = w;
         w_entry[k] = w * entry_factor;
         w_exit[k] = w * exit_factor;
@@ -364,15 +461,23 @@ pub fn simulate_options_core(
         c
     };
     let plain_at = |i: usize| -> f64 {
-        if use_marks { return mark_plain[i]; }
+        if use_marks {
+            return mark_plain[i];
+        }
         let mut c = 0.0;
-        for k in 0..n_legs { c += premiums[k * n + i] * w_plain[k]; }
+        for k in 0..n_legs {
+            c += premiums[k * n + i] * w_plain[k];
+        }
         c
     };
     let exit_at = |i: usize| -> f64 {
-        if use_marks { return mark_exit[i]; }
+        if use_marks {
+            return mark_exit[i];
+        }
         let mut c = 0.0;
-        for k in 0..n_legs { c += premiums[k * n + i] * w_exit[k]; }
+        for k in 0..n_legs {
+            c += premiums[k * n + i] * w_exit[k];
+        }
         c
     };
     let mut pending_entry_at: i64 = -1;
@@ -415,10 +520,14 @@ pub fn simulate_options_core(
             } else {
                 if peak > 0.0 {
                     let dd = (peak - eqn) / peak * 100.0;
-                    if dd > max_dd { max_dd = dd; }
+                    if dd > max_dd {
+                        max_dd = dd;
+                    }
                 }
                 let dur = i64i - peak_i;
-                if dur > max_dd_dur { max_dd_dur = dur; }
+                if dur > max_dd_dur {
+                    max_dd_dur = dur;
+                }
             }
         }
         if pending_entry_at == i64i && !position {
@@ -455,10 +564,14 @@ pub fn simulate_options_core(
             } else {
                 if peak > 0.0 {
                     let dd = (peak - eqn) / peak * 100.0;
-                    if dd > max_dd { max_dd = dd; }
+                    if dd > max_dd {
+                        max_dd = dd;
+                    }
                 }
                 let dur = i64i - peak_i;
-                if dur > max_dd_dur { max_dd_dur = dur; }
+                if dur > max_dd_dur {
+                    max_dd_dur = dur;
+                }
             }
         }
         if !position && pending_entry_at < 0 && ent[i] != 0 {
@@ -479,10 +592,14 @@ pub fn simulate_options_core(
         } else {
             if peak > 0.0 {
                 let dd = (peak - eq) / peak * 100.0;
-                if dd > max_dd { max_dd = dd; }
+                if dd > max_dd {
+                    max_dd = dd;
+                }
             }
             let dur = i64i - peak_i;
-            if dur > max_dd_dur { max_dd_dur = dur; }
+            if dur > max_dd_dur {
+                max_dd_dur = dur;
+            }
         }
         if day_k < nd && day_end[day_k] == i64i {
             out_day_eq[day_k] = eq / init_cash;
@@ -521,51 +638,79 @@ pub fn simulate_options_core(
         }
         last = out_day_eq[j];
     }
-    OptionSimResult { n_trades: nt, max_dd_pct: max_dd, max_dd_dur: max_dd_dur }
+    OptionSimResult {
+        n_trades: nt,
+        max_dd_pct: max_dd,
+        max_dd_dur,
+    }
 }
-
 
 // ---------------------------------------------------------------------------
 // Right-string mask + model premium path helpers (C ABI)
 // ---------------------------------------------------------------------------
 #[inline]
-#[inline]
 fn right_classify_bytes(raw: &[u8]) -> i32 {
     let mut a = 0usize;
     let mut e = raw.len();
-    while a < e && (raw[a].is_ascii_whitespace() || raw[a] == 0) { a += 1; }
-    while e > a && (raw[e - 1].is_ascii_whitespace() || raw[e - 1] == 0) { e -= 1; }
+    while a < e && (raw[a].is_ascii_whitespace() || raw[a] == 0) {
+        a += 1;
+    }
+    while e > a && (raw[e - 1].is_ascii_whitespace() || raw[e - 1] == 0) {
+        e -= 1;
+    }
     let mut buf = [0u8; 8];
     let len = e - a;
-    if len > 8 { return -1; }
+    if len > 8 {
+        return -1;
+    }
     for i in 0..len {
         let b = raw[a + i];
         buf[i] = if b.is_ascii_uppercase() { b + 32 } else { b };
     }
     let cur = &buf[..len];
-    if cur == b"call" || cur == b"c" { 1 } else if cur == b"put" || cur == b"p" { 0 } else { -1 }
+    if cur == b"call" || cur == b"c" {
+        1
+    } else if cur == b"put" || cur == b"p" {
+        0
+    } else {
+        -1
+    }
 }
 
 #[inline]
 fn right_classify_unicode(raw_u32: &[u32]) -> i32 {
     let mut a = 0usize;
     let mut e = raw_u32.len();
-    while a < e && (raw_u32[a] == 0 || raw_u32[a] <= 0x20) { a += 1; }
-    while e > a && (raw_u32[e - 1] == 0 || raw_u32[e - 1] <= 0x20) { e -= 1; }
+    while a < e && (raw_u32[a] == 0 || raw_u32[a] <= 0x20) {
+        a += 1;
+    }
+    while e > a && (raw_u32[e - 1] == 0 || raw_u32[e - 1] <= 0x20) {
+        e -= 1;
+    }
     let mut buf = [0u8; 8];
     let mut i = 0usize;
     let mut j = a;
     while j < e {
-        if i >= 8 { return -1; }
+        if i >= 8 {
+            return -1;
+        }
         let cp = raw_u32[j];
-        if cp > 127 { return -1; }
+        if cp > 127 {
+            return -1;
+        }
         let b = cp as u8;
         buf[i] = if b.is_ascii_uppercase() { b + 32 } else { b };
         i += 1;
         j += 1;
     }
     let cur = &buf[..i];
-    if cur == b"call" || cur == b"c" { 1 } else if cur == b"put" || cur == b"p" { 0 } else { -1 }
+    if cur == b"call" || cur == b"c" {
+        1
+    } else if cur == b"put" || cur == b"p" {
+        0
+    } else {
+        -1
+    }
 }
 
 /// Decode fixed-width NumPy ``S`` (char_bytes=1) or ``U`` (char_bytes=4) arrays
@@ -578,24 +723,46 @@ pub unsafe extern "C" fn kbt_right_mask_s(
     char_bytes: usize,
     out: *mut u8,
 ) -> i32 {
-    if width > 0 && ptr.is_null() { return 1; }
+    if width > 0 && ptr.is_null() {
+        return 1;
+    }
     let out_s = std::slice::from_raw_parts_mut(out, n);
     if char_bytes == 1 {
         let total = n.saturating_mul(width);
-        let bytes = if total == 0 { &[][..] } else { std::slice::from_raw_parts(ptr, total) };
+        let bytes = if total == 0 {
+            &[][..]
+        } else {
+            std::slice::from_raw_parts(ptr, total)
+        };
         for i in 0..n {
-            let raw = if width == 0 { &[][..] } else { &bytes[i * width..(i + 1) * width] };
+            let raw = if width == 0 {
+                &[][..]
+            } else {
+                &bytes[i * width..(i + 1) * width]
+            };
             let c = right_classify_bytes(raw);
-            if c < 0 { return 1; }
+            if c < 0 {
+                return 1;
+            }
             out_s[i] = c as u8;
         }
     } else {
         let total = n.saturating_mul(width);
-        let words = if total == 0 { &[][..] } else { std::slice::from_raw_parts(ptr as *const u32, total) };
+        let words = if total == 0 {
+            &[][..]
+        } else {
+            std::slice::from_raw_parts(ptr as *const u32, total)
+        };
         for i in 0..n {
-            let raw = if width == 0 { &[][..] } else { &words[i * width..(i + 1) * width] };
+            let raw = if width == 0 {
+                &[][..]
+            } else {
+                &words[i * width..(i + 1) * width]
+            };
             let c = right_classify_unicode(raw);
-            if c < 0 { return 1; }
+            if c < 0 {
+                return 1;
+            }
             out_s[i] = c as u8;
         }
     }
@@ -604,28 +771,49 @@ pub unsafe extern "C" fn kbt_right_mask_s(
 
 #[inline]
 fn model_intrinsic(spot: f64, strike: f64, is_call: bool) -> f64 {
-    if is_call { (spot - strike).max(0.0) } else { (strike - spot).max(0.0) }
+    if is_call {
+        (spot - strike).max(0.0)
+    } else {
+        (strike - spot).max(0.0)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 #[no_mangle]
 pub unsafe extern "C" fn kbt_options_model_prices(
-    n: usize, n_legs: usize, spot: *const f64,
-    strikes: *const f64, is_call: *const u8, vols: *const f64, expiries: *const i64,
-    rate: f64, dividend: f64, periods_per_year: f64,
-    t_override: *const f64, out: *mut f64,
+    n: usize,
+    n_legs: usize,
+    spot: *const f64,
+    strikes: *const f64,
+    is_call: *const u8,
+    vols: *const f64,
+    expiries: *const i64,
+    rate: f64,
+    dividend: f64,
+    periods_per_year: f64,
+    t_override: *const f64,
+    out: *mut f64,
 ) {
-    if n == 0 || n_legs == 0 { return; }
+    if n == 0 || n_legs == 0 {
+        return;
+    }
     let s = s_f64(spot, n);
     let strikes_s = s_f64(strikes, n_legs);
     let ic_s = std::slice::from_raw_parts(is_call, n_legs);
     let vol_s = s_f64(vols, n_legs);
     let exp_s = s_i64(expiries, n_legs);
-    let t_ov = if t_override.is_null() { None } else { Some(s_f64(t_override, n)) };
+    let t_ov = if t_override.is_null() {
+        None
+    } else {
+        Some(s_f64(t_override, n))
+    };
     let e0 = exp_s[0];
     let same_expiry = exp_s.iter().all(|&e| e == e0);
     let shared_t = same_expiry || t_ov.is_some();
-    let avail = std::thread::available_parallelism().map(|v| v.get()).unwrap_or(1).min(8);
+    let avail = std::thread::available_parallelism()
+        .map(|v| v.get())
+        .unwrap_or(1)
+        .min(8);
     // When there are already enough legs to saturate the cores, the original
     // one-leg-per-thread path has the lowest overhead. For 1..avail-1 legs,
     // split each leg across event chunks and share t/exp factors across legs.
@@ -646,11 +834,15 @@ pub unsafe extern "C" fn kbt_options_model_prices(
                 dst[i] = bs_price_one(s[i], strike, t, rate, vol, dividend, is_c);
                 i += 1;
             }
-            for v in dst[e..].iter_mut() { *v = iv; }
+            for v in dst[e..].iter_mut() {
+                *v = iv;
+            }
         };
         let lw = n_legs.min(8);
         if lw <= 1 {
-            for k in 0..n_legs { compute(k, &mut out_s[k * n..(k + 1) * n]); }
+            for k in 0..n_legs {
+                compute(k, &mut out_s[k * n..(k + 1) * n]);
+            }
         } else {
             std::thread::scope(|scope| {
                 for (k, dst) in out_s.chunks_mut(n).enumerate().take(n_legs) {
@@ -661,11 +853,28 @@ pub unsafe extern "C" fn kbt_options_model_prices(
         }
         return;
     }
-    let workers = if n >= 16384 { avail.min((n + 8191) / 8192).max(1) } else { 1 };
+    let workers = if n >= 16384 {
+        avail.min((n + 8191) / 8192).max(1)
+    } else {
+        1
+    };
     if workers <= 1 {
         model_prices_range(
-            s, strikes_s, ic_s, vol_s, exp_s, n_legs, n, rate, dividend,
-            periods_per_year, t_ov, shared_t, out, 0, n,
+            s,
+            strikes_s,
+            ic_s,
+            vol_s,
+            exp_s,
+            n_legs,
+            n,
+            rate,
+            dividend,
+            periods_per_year,
+            t_ov,
+            shared_t,
+            out,
+            0,
+            n,
         );
         return;
     }
@@ -674,13 +883,28 @@ pub unsafe extern "C" fn kbt_options_model_prices(
     std::thread::scope(|scope| {
         for w in 0..workers {
             let start = w * chunk;
-            if start >= n { break; }
+            if start >= n {
+                break;
+            }
             let end = (start + chunk).min(n);
             scope.spawn(move || {
                 let out_ptr = out_addr as *mut f64;
                 model_prices_range(
-                    s, strikes_s, ic_s, vol_s, exp_s, n_legs, n, rate, dividend,
-                    periods_per_year, t_ov, shared_t, out_ptr, start, end,
+                    s,
+                    strikes_s,
+                    ic_s,
+                    vol_s,
+                    exp_s,
+                    n_legs,
+                    n,
+                    rate,
+                    dividend,
+                    periods_per_year,
+                    t_ov,
+                    shared_t,
+                    out_ptr,
+                    start,
+                    end,
                 );
             });
         }
@@ -689,7 +913,9 @@ pub unsafe extern "C" fn kbt_options_model_prices(
 
 #[inline]
 unsafe fn set_err_msg(err: *mut u8, cap: usize, msg: &str) {
-    if err.is_null() || cap == 0 { return; }
+    if err.is_null() || cap == 0 {
+        return;
+    }
     let bytes = msg.as_bytes();
     let n = bytes.len().min(cap - 1);
     std::ptr::copy_nonoverlapping(bytes.as_ptr(), err, n);
@@ -702,14 +928,29 @@ unsafe fn set_err_msg(err: *mut u8, cap: usize, msg: &str) {
 #[allow(clippy::too_many_arguments)]
 #[no_mangle]
 pub unsafe extern "C" fn kbt_options_prepare_premiums(
-    n_legs: usize, n: usize,
-    leg_ptrs: *const *const f64, leg_lens: *const usize,
-    spot: *const f64, strikes: *const f64, is_call: *const u8, expiries: *const i64,
-    out: *mut f64, err: *mut u8, err_cap: usize,
+    n_legs: usize,
+    n: usize,
+    leg_ptrs: *const *const f64,
+    leg_lens: *const usize,
+    spot: *const f64,
+    strikes: *const f64,
+    is_call: *const u8,
+    expiries: *const i64,
+    out: *mut f64,
+    err: *mut u8,
+    err_cap: usize,
 ) -> i32 {
-    if n_legs == 0 || n == 0 { return 0; }
-    if leg_ptrs.is_null() || leg_lens.is_null() || spot.is_null() || strikes.is_null()
-        || is_call.is_null() || expiries.is_null() || out.is_null() {
+    if n_legs == 0 || n == 0 {
+        return 0;
+    }
+    if leg_ptrs.is_null()
+        || leg_lens.is_null()
+        || spot.is_null()
+        || strikes.is_null()
+        || is_call.is_null()
+        || expiries.is_null()
+        || out.is_null()
+    {
         set_err_msg(err, err_cap, "null input pointer");
         return 1;
     }
@@ -743,7 +984,9 @@ pub unsafe extern "C" fn kbt_options_prepare_premiums(
             }
             row[i] = v;
         }
-        for v in row[e..].iter_mut() { *v = iv; }
+        for v in row[e..].iter_mut() {
+            *v = iv;
+        }
     }
     0
 }
@@ -753,13 +996,21 @@ pub unsafe extern "C" fn kbt_options_prepare_premiums(
 #[allow(clippy::too_many_arguments)]
 #[no_mangle]
 pub unsafe extern "C" fn kbt_options_expiry_payoff(
-    n_spot: usize, spot: *const f64,
-    n_legs: usize, strikes: *const f64, is_call: *const u8,
-    qty: *const f64, mults: *const f64,
-    prem_ptrs: *const *const f64, prem_lens: *const usize, has_prem: i32,
+    n_spot: usize,
+    spot: *const f64,
+    n_legs: usize,
+    strikes: *const f64,
+    is_call: *const u8,
+    qty: *const f64,
+    mults: *const f64,
+    prem_ptrs: *const *const f64,
+    prem_lens: *const usize,
+    has_prem: i32,
     out: *mut f64,
 ) -> i32 {
-    if n_spot == 0 || n_legs == 0 { return 0; }
+    if n_spot == 0 || n_legs == 0 {
+        return 0;
+    }
     let s = s_f64(spot, n_spot);
     let k_s = s_f64(strikes, n_legs);
     let ic_s = std::slice::from_raw_parts(is_call, n_legs);
@@ -767,12 +1018,16 @@ pub unsafe extern "C" fn kbt_options_expiry_payoff(
     let m_s = s_f64(mults, n_legs);
     let out_s = m_f64(out, n_spot);
     if has_prem != 0 {
-        if prem_ptrs.is_null() || prem_lens.is_null() { return 1; }
+        if prem_ptrs.is_null() || prem_lens.is_null() {
+            return 1;
+        }
         let p_ptrs = std::slice::from_raw_parts(prem_ptrs, n_legs);
         let p_lens = std::slice::from_raw_parts(prem_lens, n_legs);
         for k in 0..n_legs {
             let len = p_lens[k];
-            if p_ptrs[k].is_null() || (len != 1 && len != n_spot) { return 2; }
+            if p_ptrs[k].is_null() || (len != 1 && len != n_spot) {
+                return 2;
+            }
         }
         let mut prem_slices: Vec<&[f64]> = Vec::with_capacity(n_legs);
         for k in 0..n_legs {
@@ -786,7 +1041,11 @@ pub unsafe extern "C" fn kbt_options_expiry_payoff(
                 } else {
                     (k_s[k] - s[i]).max(0.0)
                 };
-                let p = if prem_slices[k].len() == 1 { prem_slices[k][0] } else { prem_slices[k][i] };
+                let p = if prem_slices[k].len() == 1 {
+                    prem_slices[k][0]
+                } else {
+                    prem_slices[k][i]
+                };
                 total += (intrinsic - p) * q_s[k] * m_s[k];
             }
             out_s[i] = total;
@@ -832,20 +1091,43 @@ fn par_workers(n: usize) -> usize {
     if n < 16384 {
         1
     } else {
-        std::thread::available_parallelism().map(|v| v.get()).unwrap_or(1).min(8)
+        std::thread::available_parallelism()
+            .map(|v| v.get())
+            .unwrap_or(1)
+            .min(8)
     }
 }
 
 fn parallel_chunks(n: usize, workers: usize) -> usize {
-    if workers <= 1 || n == 0 { n.max(1) } else { (n + workers - 1) / workers }
+    if workers <= 1 || n == 0 {
+        n.max(1)
+    } else {
+        (n + workers - 1) / workers
+    }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn kbt_bs_price(
-    n: usize, s: *const f64, k: *const f64, t: *const f64, r: *const f64,
-    vol: *const f64, div: *const f64, is_call: *const u8, out: *mut f64,
+    n: usize,
+    s: *const f64,
+    k: *const f64,
+    t: *const f64,
+    r: *const f64,
+    vol: *const f64,
+    div: *const f64,
+    is_call: *const u8,
+    out: *mut f64,
 ) {
-    let (s, k, t, r, vol, div, ic, out) = (s_f64(s, n), s_f64(k, n), s_f64(t, n), s_f64(r, n), s_f64(vol, n), s_f64(div, n), std::slice::from_raw_parts(is_call, n), m_f64(out, n));
+    let (s, k, t, r, vol, div, ic, out) = (
+        s_f64(s, n),
+        s_f64(k, n),
+        s_f64(t, n),
+        s_f64(r, n),
+        s_f64(vol, n),
+        s_f64(div, n),
+        std::slice::from_raw_parts(is_call, n),
+        m_f64(out, n),
+    );
     let workers = par_workers(n);
     if workers <= 1 {
         for i in 0..n {
@@ -869,12 +1151,36 @@ pub unsafe extern "C" fn kbt_bs_price(
 
 #[no_mangle]
 pub unsafe extern "C" fn kbt_bs_greeks(
-    n: usize, s: *const f64, k: *const f64, t: *const f64, r: *const f64,
-    vol: *const f64, div: *const f64, is_call: *const u8,
-    delta: *mut f64, gamma: *mut f64, vega: *mut f64, theta: *mut f64, rho: *mut f64,
+    n: usize,
+    s: *const f64,
+    k: *const f64,
+    t: *const f64,
+    r: *const f64,
+    vol: *const f64,
+    div: *const f64,
+    is_call: *const u8,
+    delta: *mut f64,
+    gamma: *mut f64,
+    vega: *mut f64,
+    theta: *mut f64,
+    rho: *mut f64,
 ) {
-    let (s, k, t, r, vol, div, ic) = (s_f64(s, n), s_f64(k, n), s_f64(t, n), s_f64(r, n), s_f64(vol, n), s_f64(div, n), std::slice::from_raw_parts(is_call, n));
-    let (delta, gamma, vega, theta, rho) = (m_f64(delta, n), m_f64(gamma, n), m_f64(vega, n), m_f64(theta, n), m_f64(rho, n));
+    let (s, k, t, r, vol, div, ic) = (
+        s_f64(s, n),
+        s_f64(k, n),
+        s_f64(t, n),
+        s_f64(r, n),
+        s_f64(vol, n),
+        s_f64(div, n),
+        std::slice::from_raw_parts(is_call, n),
+    );
+    let (delta, gamma, vega, theta, rho) = (
+        m_f64(delta, n),
+        m_f64(gamma, n),
+        m_f64(vega, n),
+        m_f64(theta, n),
+        m_f64(rho, n),
+    );
     let workers = par_workers(n);
     if workers <= 1 {
         for i in 0..n {
@@ -889,8 +1195,11 @@ pub unsafe extern "C" fn kbt_bs_greeks(
     }
     let chunk = parallel_chunks(n, workers);
     let (mut d_chunks, mut g_chunks, mut v_chunks, mut th_chunks, mut rh_chunks) = (
-        delta.chunks_mut(chunk), gamma.chunks_mut(chunk), vega.chunks_mut(chunk),
-        theta.chunks_mut(chunk), rho.chunks_mut(chunk),
+        delta.chunks_mut(chunk),
+        gamma.chunks_mut(chunk),
+        vega.chunks_mut(chunk),
+        theta.chunks_mut(chunk),
+        rho.chunks_mut(chunk),
     );
     std::thread::scope(|scope| {
         for ci in 0..((n + chunk - 1) / chunk) {
@@ -918,10 +1227,26 @@ pub unsafe extern "C" fn kbt_bs_greeks(
 
 #[no_mangle]
 pub unsafe extern "C" fn kbt_implied_vol(
-    n: usize, price: *const f64, s: *const f64, k: *const f64, t: *const f64,
-    r: *const f64, div: *const f64, is_call: *const u8, out: *mut f64,
+    n: usize,
+    price: *const f64,
+    s: *const f64,
+    k: *const f64,
+    t: *const f64,
+    r: *const f64,
+    div: *const f64,
+    is_call: *const u8,
+    out: *mut f64,
 ) {
-    let (price, s, k, t, r, div, ic, out) = (s_f64(price, n), s_f64(s, n), s_f64(k, n), s_f64(t, n), s_f64(r, n), s_f64(div, n), std::slice::from_raw_parts(is_call, n), m_f64(out, n));
+    let (price, s, k, t, r, div, ic, out) = (
+        s_f64(price, n),
+        s_f64(s, n),
+        s_f64(k, n),
+        s_f64(t, n),
+        s_f64(r, n),
+        s_f64(div, n),
+        std::slice::from_raw_parts(is_call, n),
+        m_f64(out, n),
+    );
     let workers = par_workers(n);
     if workers <= 1 {
         for i in 0..n {
@@ -936,7 +1261,8 @@ pub unsafe extern "C" fn kbt_implied_vol(
             scope.spawn(move || {
                 for j in 0..ochunk.len() {
                     let i = start + j;
-                    ochunk[j] = implied_vol_one(price[i], s[i], k[i], t[i], r[i], div[i], ic[i] != 0);
+                    ochunk[j] =
+                        implied_vol_one(price[i], s[i], k[i], t[i], r[i], div[i], ic[i] != 0);
                 }
             });
         }
@@ -945,21 +1271,57 @@ pub unsafe extern "C" fn kbt_implied_vol(
 
 #[no_mangle]
 pub unsafe extern "C" fn kbt_option_simulate(
-    n_legs: usize, n: usize,
-    premiums: *const f64, signs: *const i32, qty_abs: *const f64, mults: *const f64, expiries: *const i64,
-    ent: *const u8, ext: *const u8, day_end: *const i64, nd: usize,
-    init_cash: f64, fee_one_side: f64, slippage_frac: f64, latency_events: i32,
-    out_day_eq: *mut f64, out_pnls: *mut f64, out_entry_idx: *mut i64, out_exit_idx: *mut i64,
-    out_reason: *mut i32, out_entry_val: *mut f64, out_exit_val: *mut f64, out_fees: *mut f64,
-    cap: usize, out_nt: *mut i64, out_dd: *mut f64, out_dur: *mut i64,
+    n_legs: usize,
+    n: usize,
+    premiums: *const f64,
+    signs: *const i32,
+    qty_abs: *const f64,
+    mults: *const f64,
+    expiries: *const i64,
+    ent: *const u8,
+    ext: *const u8,
+    day_end: *const i64,
+    nd: usize,
+    init_cash: f64,
+    fee_one_side: f64,
+    slippage_frac: f64,
+    latency_events: i32,
+    out_day_eq: *mut f64,
+    out_pnls: *mut f64,
+    out_entry_idx: *mut i64,
+    out_exit_idx: *mut i64,
+    out_reason: *mut i32,
+    out_entry_val: *mut f64,
+    out_exit_val: *mut f64,
+    out_fees: *mut f64,
+    cap: usize,
+    out_nt: *mut i64,
+    out_dd: *mut f64,
+    out_dur: *mut i64,
 ) {
     let r = simulate_options_core(
-        s_f64(premiums, n_legs * n), s_i32(signs, n_legs), s_f64(qty_abs, n_legs), s_f64(mults, n_legs),
-        s_i64(expiries, n_legs), n_legs, n, std::slice::from_raw_parts(ent, n), std::slice::from_raw_parts(ext, n),
-        s_i64(day_end, nd), init_cash, fee_one_side, slippage_frac, latency_events,
-        m_f64(out_day_eq, nd), m_f64(out_pnls, cap), std::slice::from_raw_parts_mut(out_entry_idx, cap),
-        std::slice::from_raw_parts_mut(out_exit_idx, cap), std::slice::from_raw_parts_mut(out_reason, cap),
-        m_f64(out_entry_val, cap), m_f64(out_exit_val, cap), m_f64(out_fees, cap),
+        s_f64(premiums, n_legs * n),
+        s_i32(signs, n_legs),
+        s_f64(qty_abs, n_legs),
+        s_f64(mults, n_legs),
+        s_i64(expiries, n_legs),
+        n_legs,
+        n,
+        std::slice::from_raw_parts(ent, n),
+        std::slice::from_raw_parts(ext, n),
+        s_i64(day_end, nd),
+        init_cash,
+        fee_one_side,
+        slippage_frac,
+        latency_events,
+        m_f64(out_day_eq, nd),
+        m_f64(out_pnls, cap),
+        std::slice::from_raw_parts_mut(out_entry_idx, cap),
+        std::slice::from_raw_parts_mut(out_exit_idx, cap),
+        std::slice::from_raw_parts_mut(out_reason, cap),
+        m_f64(out_entry_val, cap),
+        m_f64(out_exit_val, cap),
+        m_f64(out_fees, cap),
     );
     *out_nt = r.n_trades as i64;
     *out_dd = r.max_dd_pct;
@@ -1021,9 +1383,28 @@ mod tests {
         let mut xv = [0.0f64; 8];
         let mut fees = [0.0f64; 8];
         let r = simulate_options_core(
-            &premium, &signs, &qty, &mult, &exp, 1, n, &ent, &ext, &day_end,
-            10_000.0, 1.0, 0.01, 0, &mut day_eq, &mut pnls, &mut ei, &mut xi,
-            &mut reason, &mut ev, &mut xv, &mut fees,
+            &premium,
+            &signs,
+            &qty,
+            &mult,
+            &exp,
+            1,
+            n,
+            &ent,
+            &ext,
+            &day_end,
+            10_000.0,
+            1.0,
+            0.01,
+            0,
+            &mut day_eq,
+            &mut pnls,
+            &mut ei,
+            &mut xi,
+            &mut reason,
+            &mut ev,
+            &mut xv,
+            &mut fees,
         );
         assert_eq!(r.n_trades, 1);
         assert_eq!(ei[0], 2);
