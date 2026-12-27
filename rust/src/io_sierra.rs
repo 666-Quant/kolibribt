@@ -113,7 +113,7 @@ pub fn read_scid_table(
             "invalid scid {path}: unsupported record size {rsize}"
         ));
     }
-    if len <= header_size || (len - header_size) % SCID_RECORD_LEN != 0 {
+    if len <= header_size || !(len - header_size).is_multiple_of(SCID_RECORD_LEN) {
         return Err(format!(
             "invalid scid {path}: truncated or header-only file"
         ));
@@ -403,7 +403,7 @@ pub fn read_depth_table(
             "invalid depth {path}: file too small ({len} bytes)"
         ));
     }
-    if (len - DEPTH_HEADER_LEN) % DEPTH_RECORD_LEN != 0 {
+    if !(len - DEPTH_HEADER_LEN).is_multiple_of(DEPTH_RECORD_LEN) {
         return Err(format!("invalid depth {path}: truncated trailing record"));
     }
     let total = (len - DEPTH_HEADER_LEN) / DEPTH_RECORD_LEN;
