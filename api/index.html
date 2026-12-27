@@ -14,7 +14,7 @@
         <link rel="prev" href="../rust-strategy-migration/">
       
       
-        <link rel="next" href="../benchmarks/">
+        <link rel="next" href="../limitations/">
       
       
         
@@ -76,7 +76,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#api-overview" class="md-skip">
+        <a href="#api-reference" class="md-skip">
           Skip to content
         </a>
       
@@ -493,10 +493,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#strategy-builder" class="md-nav__link">
+  <a href="#conventions" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Strategy builder
+        Conventions
       
     </span>
   </a>
@@ -504,10 +504,99 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#running" class="md-nav__link">
+  <a href="#strategy-builder-kbtstrategy" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Running
+        Strategy builder (kbt.Strategy)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Strategy builder (kbt.Strategy)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#running-a-strategy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Running a strategy
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Running a strategy">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#strategyrundata-paramsnone-day_endnone-day_idsnone-day_labelsnone-tzamericachicago-roll_hour17-record_tradestrue-weightsnone-result" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        strategy.run(data, *, params=None, day_end=None, day_ids=None, day_labels=None, tz="America/Chicago", roll_hour=17, record_trades=True, weights=None) -&gt; Result
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#strategysweepdata-params_gridnone-day_endnone-day_idsnone-day_labelsnone-workersnone-day_slicenone-tzamericachicago-roll_hour17-weightsnone-sweepresult" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        strategy.sweep(data, params_grid=None, *, day_end=None, day_ids=None, day_labels=None, workers=None, day_slice=None, tz="America/Chicago", roll_hour=17, weights=None) -&gt; SweepResult
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#strategyrandom_sweepdata-param_space-n_samples100-seed42-day_endnone-day_idsnone-day_labelsnone-workersnone-tzamericachicago-roll_hour17-sweepresult" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        strategy.random_sweep(data, param_space, n_samples=100, *, seed=42, day_end=None, day_ids=None, day_labels=None, workers=None, tz="America/Chicago", roll_hour=17) -&gt; SweepResult
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#strategywalk_forwarddata-params_gridnone-train_days-test_days-anchoredfalse-objectivenet_sharpe-workersnone-day_endnone-day_idsnone-day_labelsnone-weightsnone-walkforwardresult" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        strategy.walk_forward(data, params_grid=None, *, train_days, test_days, anchored=False, objective="net_sharpe", workers=None, day_end=None, day_ids=None, day_labels=None, weights=None) -&gt; WalkForwardResult
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#kbtfrom_signals-open_-high-low-close-long_entry-long_exit-short_entry-short_exit-day_end-contracts10-sl_stop00-tp_stop00-fees_frac00-slip_frac00-init_cash1000000-namesignals-day_labelsnone-result" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        kbt.from_signals(*, open_, high, low, close, long_entry, long_exit, short_entry, short_exit, day_end, contracts=1.0, sl_stop=0.0, tp_stop=0.0, fees_frac=0.0, slip_frac=0.0, init_cash=100000.0, name="signals", day_labels=None) -&gt; Result
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#result-kbtresult" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Result (kbt.Result)
       
     </span>
   </a>
@@ -515,10 +604,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#result" class="md-nav__link">
+  <a href="#sweepresult-kbtsweepresult" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Result
+        SweepResult (kbt.SweepResult)
       
     </span>
   </a>
@@ -526,21 +615,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#sweepresult" class="md-nav__link">
+  <a href="#walkforwardresult-kbtwalkforwardresult" class="md-nav__link">
     <span class="md-ellipsis">
       
-        SweepResult
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#validation-kbtvalidation" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Validation (kbt.validation)
+        WalkForwardResult (kbt.WalkForwardResult)
       
     </span>
   </a>
@@ -559,10 +637,32 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#tick-l2-kbttick" class="md-nav__link">
+  <a href="#validation-kbtvalidation" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Tick / L2 (kbt.tick)
+        Validation (kbt.validation)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#io-kbtio" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        IO (kbt.io)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tick-l2-orderflow-kbttick" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tick / L2 orderflow (kbt.tick)
       
     </span>
   </a>
@@ -580,10 +680,81 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#rules-and-indicators" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rules and indicators
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#reporting-and-plotting" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reporting and plotting
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#low-level-fast-primitives" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Low-level fast primitives
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#errors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Errors
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
       
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../limitations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Limitations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
     </li>
   
 
@@ -669,10 +840,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#strategy-builder" class="md-nav__link">
+  <a href="#conventions" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Strategy builder
+        Conventions
       
     </span>
   </a>
@@ -680,10 +851,99 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#running" class="md-nav__link">
+  <a href="#strategy-builder-kbtstrategy" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Running
+        Strategy builder (kbt.Strategy)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Strategy builder (kbt.Strategy)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#running-a-strategy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Running a strategy
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Running a strategy">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#strategyrundata-paramsnone-day_endnone-day_idsnone-day_labelsnone-tzamericachicago-roll_hour17-record_tradestrue-weightsnone-result" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        strategy.run(data, *, params=None, day_end=None, day_ids=None, day_labels=None, tz="America/Chicago", roll_hour=17, record_trades=True, weights=None) -&gt; Result
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#strategysweepdata-params_gridnone-day_endnone-day_idsnone-day_labelsnone-workersnone-day_slicenone-tzamericachicago-roll_hour17-weightsnone-sweepresult" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        strategy.sweep(data, params_grid=None, *, day_end=None, day_ids=None, day_labels=None, workers=None, day_slice=None, tz="America/Chicago", roll_hour=17, weights=None) -&gt; SweepResult
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#strategyrandom_sweepdata-param_space-n_samples100-seed42-day_endnone-day_idsnone-day_labelsnone-workersnone-tzamericachicago-roll_hour17-sweepresult" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        strategy.random_sweep(data, param_space, n_samples=100, *, seed=42, day_end=None, day_ids=None, day_labels=None, workers=None, tz="America/Chicago", roll_hour=17) -&gt; SweepResult
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#strategywalk_forwarddata-params_gridnone-train_days-test_days-anchoredfalse-objectivenet_sharpe-workersnone-day_endnone-day_idsnone-day_labelsnone-weightsnone-walkforwardresult" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        strategy.walk_forward(data, params_grid=None, *, train_days, test_days, anchored=False, objective="net_sharpe", workers=None, day_end=None, day_ids=None, day_labels=None, weights=None) -&gt; WalkForwardResult
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#kbtfrom_signals-open_-high-low-close-long_entry-long_exit-short_entry-short_exit-day_end-contracts10-sl_stop00-tp_stop00-fees_frac00-slip_frac00-init_cash1000000-namesignals-day_labelsnone-result" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        kbt.from_signals(*, open_, high, low, close, long_entry, long_exit, short_entry, short_exit, day_end, contracts=1.0, sl_stop=0.0, tp_stop=0.0, fees_frac=0.0, slip_frac=0.0, init_cash=100000.0, name="signals", day_labels=None) -&gt; Result
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#result-kbtresult" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Result (kbt.Result)
       
     </span>
   </a>
@@ -691,10 +951,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#result" class="md-nav__link">
+  <a href="#sweepresult-kbtsweepresult" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Result
+        SweepResult (kbt.SweepResult)
       
     </span>
   </a>
@@ -702,21 +962,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#sweepresult" class="md-nav__link">
+  <a href="#walkforwardresult-kbtwalkforwardresult" class="md-nav__link">
     <span class="md-ellipsis">
       
-        SweepResult
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#validation-kbtvalidation" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Validation (kbt.validation)
+        WalkForwardResult (kbt.WalkForwardResult)
       
     </span>
   </a>
@@ -735,10 +984,32 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#tick-l2-kbttick" class="md-nav__link">
+  <a href="#validation-kbtvalidation" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Tick / L2 (kbt.tick)
+        Validation (kbt.validation)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#io-kbtio" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        IO (kbt.io)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tick-l2-orderflow-kbttick" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tick / L2 orderflow (kbt.tick)
       
     </span>
   </a>
@@ -750,6 +1021,50 @@
     <span class="md-ellipsis">
       
         Options (kbt.options)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#rules-and-indicators" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rules and indicators
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#reporting-and-plotting" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reporting and plotting
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#low-level-fast-primitives" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Low-level fast primitives
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#errors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Errors
       
     </span>
   </a>
@@ -776,8 +1091,207 @@
   
 
 
-<h1 id="api-overview">API overview<a class="headerlink" href="#api-overview" title="Permanent link">&para;</a></h1>
-<h2 id="strategy-builder">Strategy builder<a class="headerlink" href="#strategy-builder" title="Permanent link">&para;</a></h2>
+<h1 id="api-reference">API reference<a class="headerlink" href="#api-reference" title="Permanent link">&para;</a></h1>
+<p>All public APIs live in the <code>kolibribt</code> package. The Rust native core is
+required (<code>bash rust/build.sh</code>); Python modules are thin builders, validation
+and reporting glue. See <a href="../limitations/"><code>LIMITATIONS.md</code></a> for modelling
+assumptions and boundaries.</p>
+<h2 id="conventions">Conventions<a class="headerlink" href="#conventions" title="Permanent link">&para;</a></h2>
+<p>A <strong>bar frame</strong> is a dict of 1-D NumPy arrays (or a pandas DataFrame) with
+required <code>open</code>, <code>high</code>, <code>low</code>, <code>close</code> and optional feature columns and
+<code>ts_event</code> (epoch nanoseconds). <code>day_end</code> is an inclusive, strictly increasing
+int64 array of trading-day end bar indices. If omitted, <code>day_ids</code> or
+<code>ts_event</code> (America/Chicago CME roll-hour grouping by default) can provide
+day boundaries. <code>day_labels</code> are ISO date strings aligned to <code>day_end</code>.</p>
+<p>Signals are evaluated at bar close and filled at the next bar open with the
+configured fees/slippage. A stop and target touched in the same bar assume the
+stop first. Open positions at the last bar close at the last close/end-of-data
+convention. See <code>kolibribt/sim.py</code> and <code>docs/quickstart.md</code> for exact semantics.</p>
+<hr />
+<h2 id="strategy-builder-kbtstrategy">Strategy builder (<code>kbt.Strategy</code>)<a class="headerlink" href="#strategy-builder-kbtstrategy" title="Permanent link">&para;</a></h2>
+<p>Create with <code>Strategy.create(name="strategy")</code> or <code>Strategy(name)</code>.</p>
+<table>
+<thead>
+<tr>
+<th>method</th>
+<th>arguments</th>
+<th>meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>long_entry(rule)</code> / <code>short_entry(rule)</code></td>
+<td>rule expression string, bool array, or <code>None</code></td>
+<td>entry condition</td>
+</tr>
+<tr>
+<td><code>long_exit(rule)</code> / <code>short_exit(rule)</code></td>
+<td>same</td>
+<td>signal exit condition</td>
+</tr>
+<tr>
+<td><code>params(**grid)</code> / <code>param(name, values)</code></td>
+<td>lists/arrays/scalars</td>
+<td>declare sweep grid; keys are usable as rule parameters</td>
+</tr>
+<tr>
+<td><code>stop_loss(...)</code> / <code>take_profit(...)</code></td>
+<td><code>ticks=</code>, <code>tick_size=</code>, <code>pct=</code>, <code>fraction=</code></td>
+<td>protective brackets; <code>pct</code> is percent (<code>0.5</code> = 0.5%), <code>fraction</code> is raw fraction</td>
+</tr>
+<tr>
+<td><code>trailing_stop(...)</code></td>
+<td>same distance arguments</td>
+<td>trailing stop from best price since entry</td>
+</tr>
+<tr>
+<td><code>breakeven(trigger=..., ticks=..., tick_size=..., pct=..., fraction=...)</code></td>
+<td>trigger/distance</td>
+<td>move stop to entry once favourable move reaches trigger</td>
+</tr>
+<tr>
+<td><code>exit_after_bars(n)</code></td>
+<td>positive int</td>
+<td>time exit at open of entry bar + <code>n</code></td>
+</tr>
+<tr>
+<td><code>entry_orders(type="market"|"limit"|"stop", ticks=, tick_size=, pct=, fraction=, ttl_bars=1)</code></td>
+<td>offset from signal bar close</td>
+<td>limit/stop entries with validity TTL</td>
+</tr>
+<tr>
+<td><code>partial_take_profit(fraction, second_target_ticks=, second_target_pct=, second_target_fraction=, tick_size=)</code></td>
+<td><code>0 &lt; fraction &lt; 1</code></td>
+<td>close part at take-profit and keep remainder</td>
+</tr>
+<tr>
+<td><code>sizing(mode="fixed"|"risk"|"notional"|"leverage", value=None)</code></td>
+<td>mode/value</td>
+<td>position sizing; risk mode requires stop</td>
+</tr>
+<tr>
+<td><code>fees(frac=None, per_side=None)</code></td>
+<td>fraction or USD/side</td>
+<td>transaction costs</td>
+</tr>
+<tr>
+<td><code>slippage(frac=None, ticks=None, tick_size=None)</code></td>
+<td>fraction or ticks</td>
+<td>adverse fill slippage</td>
+</tr>
+<tr>
+<td><code>size(contracts)</code> / <code>initial_cash(value)</code> / <code>price_multiplier(value)</code></td>
+<td>positive scalars</td>
+<td>contract count, starting capital, price scaling</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p><code>price_multiplier</code> scales bar prices; it does not change tick value, margin
+or contract fees (use <code>fees(per_side=...)</code> for dollar fees).</p>
+</blockquote>
+<h3 id="running-a-strategy">Running a strategy<a class="headerlink" href="#running-a-strategy" title="Permanent link">&para;</a></h3>
+<h4 id="strategyrundata-paramsnone-day_endnone-day_idsnone-day_labelsnone-tzamericachicago-roll_hour17-record_tradestrue-weightsnone-result"><code>strategy.run(data, *, params=None, day_end=None, day_ids=None, day_labels=None, tz="America/Chicago", roll_hour=17, record_trades=True, weights=None) -&gt; Result</code><a class="headerlink" href="#strategyrundata-paramsnone-day_endnone-day_idsnone-day_labelsnone-tzamericachicago-roll_hour17-record_tradestrue-weightsnone-result" title="Permanent link">&para;</a></h4>
+<p><code>data</code> may be a single bar frame or <code>{symbol: frame}</code> for a multi-symbol
+portfolio. Multi-symbol returns combine daily returns with constant normalized
+weights (<code>weights</code> optionally <code>{symbol: weight}</code>); missing calendar days are
+aligned to the ordered union with zero return carry-forward. <code>record_trades=False</code>
+skips trade-log arrays when only statistics/equity are needed.</p>
+<h4 id="strategysweepdata-params_gridnone-day_endnone-day_idsnone-day_labelsnone-workersnone-day_slicenone-tzamericachicago-roll_hour17-weightsnone-sweepresult"><code>strategy.sweep(data, params_grid=None, *, day_end=None, day_ids=None, day_labels=None, workers=None, day_slice=None, tz="America/Chicago", roll_hour=17, weights=None) -&gt; SweepResult</code><a class="headerlink" href="#strategysweepdata-params_gridnone-day_endnone-day_idsnone-day_labelsnone-workersnone-day_slicenone-tzamericachicago-roll_hour17-weightsnone-sweepresult" title="Permanent link">&para;</a></h4>
+<p>Runs the Cartesian product of <code>params_grid</code> (default: declared <code>params_spec</code>).
+<code>day_slice=(d0, d1)</code> slices the single-symbol day range. Single-symbol and
+same-calendar multi-symbol sweeps use Rust worker pools and static rule bitset
+caching; the common threshold template uses the batch Rust threshold sweep.</p>
+<h4 id="strategyrandom_sweepdata-param_space-n_samples100-seed42-day_endnone-day_idsnone-day_labelsnone-workersnone-tzamericachicago-roll_hour17-sweepresult"><code>strategy.random_sweep(data, param_space, n_samples=100, *, seed=42, day_end=None, day_ids=None, day_labels=None, workers=None, tz="America/Chicago", roll_hour=17) -&gt; SweepResult</code><a class="headerlink" href="#strategyrandom_sweepdata-param_space-n_samples100-seed42-day_endnone-day_idsnone-day_labelsnone-workersnone-tzamericachicago-roll_hour17-sweepresult" title="Permanent link">&para;</a></h4>
+<p><code>param_space</code> values are discrete lists/tuples or <code>(low, high)</code> numeric ranges
+for uniform continuous sampling. Returned <code>grid</code> contains sorted unique numeric
+values or first-seen discrete values.</p>
+<h4 id="strategywalk_forwarddata-params_gridnone-train_days-test_days-anchoredfalse-objectivenet_sharpe-workersnone-day_endnone-day_idsnone-day_labelsnone-weightsnone-walkforwardresult"><code>strategy.walk_forward(data, params_grid=None, *, train_days, test_days, anchored=False, objective="net_sharpe", workers=None, day_end=None, day_ids=None, day_labels=None, weights=None) -&gt; WalkForwardResult</code><a class="headerlink" href="#strategywalk_forwarddata-params_gridnone-train_days-test_days-anchoredfalse-objectivenet_sharpe-workersnone-day_endnone-day_idsnone-day_labelsnone-weightsnone-walkforwardresult" title="Permanent link">&para;</a></h4>
+<p>Rolling/anchored parameter selection per window. <code>train_days</code>/<code>test_days</code> are
+day counts; <code>objective</code> is a stats key (<code>net_sharpe</code>, <code>net_return_pct</code>,
+<code>profit_factor</code>, <code>calmar</code>, <code>sortino</code>, <code>max_drawdown_pct</code>, <code>trades</code>, ...).
+Single-symbol same-calendar/supported-objective runs use the Rust window/worker
+orchestrator; boolean-rule or multi-symbol runs use the aligned portfolio
+window loop. <code>weights</code> applies to multi-symbol portfolios.</p>
+<h4 id="kbtfrom_signals-open_-high-low-close-long_entry-long_exit-short_entry-short_exit-day_end-contracts10-sl_stop00-tp_stop00-fees_frac00-slip_frac00-init_cash1000000-namesignals-day_labelsnone-result"><code>kbt.from_signals(*, open_, high, low, close, long_entry, long_exit, short_entry, short_exit, day_end, contracts=1.0, sl_stop=0.0, tp_stop=0.0, fees_frac=0.0, slip_frac=0.0, init_cash=100000.0, name="signals", day_labels=None) -&gt; Result</code><a class="headerlink" href="#kbtfrom_signals-open_-high-low-close-long_entry-long_exit-short_entry-short_exit-day_end-contracts10-sl_stop00-tp_stop00-fees_frac00-slip_frac00-init_cash1000000-namesignals-day_labelsnone-result" title="Permanent link">&para;</a></h4>
+<p>Vectorised fast entry point from four boolean signal arrays. Boolean entry
+overlap is neutral (neither side enters on that bar). Native bitset packing and
+the Rust bar kernel are used.</p>
+<hr />
+<h2 id="result-kbtresult">Result (<code>kbt.Result</code>)<a class="headerlink" href="#result-kbtresult" title="Permanent link">&para;</a></h2>
+<p>Attributes: <code>name</code>, <code>params</code>, <code>day_eq</code> (normalized daily-end equity), <code>pnls</code>
+(per-trade USD PnL), <code>n_trades</code>, <code>max_drawdown_pct</code>,
+<code>max_drawdown_duration_bars</code>, <code>init_cash</code>, <code>day_labels</code>, <code>n_bars</code>, <code>extra</code>,
+<code>trade_arrays</code> (embedded <code>entry_idx</code>, <code>exit_idx</code>, <code>entry_price</code>,
+<code>exit_price</code>, <code>side</code>, <code>reason</code>, optional <code>symbol</code>), <code>symbol</code>.</p>
+<table>
+<thead>
+<tr>
+<th>method</th>
+<th>returns</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>stats()</code></td>
+<td>cached dict: <code>trades</code>, <code>trades_per_month</code>, <code>net_return_pct</code>, <code>cagr_pct</code>, <code>net_sharpe</code>, <code>sortino</code>, <code>calmar</code>, <code>profit_factor</code>, <code>max_drawdown_pct</code>, <code>max_drawdown_duration_bars</code>, <code>win_rate</code>, <code>avg_trade_usd</code>, <code>avg_win_usd</code>, <code>avg_loss_usd</code>, <code>expectancy_usd</code>, <code>gross_win_usd</code>, <code>gross_loss_usd</code>, <code>net_trade_pnl_usd</code>, <code>top_trade_pnl_frac</code>, <code>n_days</code>, <code>skew</code>, <code>kurtosis</code>, <code>var95_pct</code>, <code>cvar95_pct</code>, <code>best_day_pct</code>, <code>worst_day_pct</code>, <code>params</code></td>
+</tr>
+<tr>
+<td><code>summary()</code></td>
+<td>one-line formatted summary</td>
+</tr>
+<tr>
+<td><code>equity(pandas=True)</code></td>
+<td>normalized equity Series/array</td>
+</tr>
+<tr>
+<td><code>returns(pandas=True)</code></td>
+<td>simple daily returns</td>
+</tr>
+<tr>
+<td><code>drawdown(pandas=True)</code></td>
+<td>drawdown percent Series/array</td>
+</tr>
+<tr>
+<td><code>trades(pandas=True)</code></td>
+<td>DataFrame/list of dicts: <code>trade</code>, <code>symbol</code>, <code>side</code>, <code>entry_idx</code>, <code>exit_idx</code>, <code>entry_price</code>, <code>exit_price</code>, <code>reason</code>, <code>bars_held</code>, <code>pnl</code></td>
+</tr>
+<tr>
+<td><code>monthly_returns()</code></td>
+<td>monthly compounded return % table (DataFrame/list)</td>
+</tr>
+<tr>
+<td><code>drawdowns_table()</code></td>
+<td>drawdown episodes sorted by depth</td>
+</tr>
+<tr>
+<td><code>validation_report(*, n_trials=1, var_sr=0.0, n_paths=1000, block_days=None, seed=42, benchmark_returns=None)</code></td>
+<td>summary + Monte Carlo + DSR (+ optional alpha/beta)</td>
+</tr>
+<tr>
+<td><code>to_dict()</code></td>
+<td>JSON-friendly dict (arrays converted to lists)</td>
+</tr>
+<tr>
+<td><code>to_html(path=None)</code></td>
+<td>HTML tearsheet (native SVG chart, 50-row trade preview)</td>
+</tr>
+<tr>
+<td><code>export(directory, include_html=True)</code></td>
+<td>writes stats.json, equity/trades parquet (optional pandas/pyarrow), tearsheet.html</td>
+</tr>
+<tr>
+<td><code>plot(**kwargs)</code></td>
+<td>optional matplotlib tearsheet (<code>pip install "kolibribt[plot]"</code>)</td>
+</tr>
+</tbody>
+</table>
+<p><code>OptionResult</code> overrides <code>trades()</code> with option fields (<code>entry_reason</code>, values,
+fees); <code>TickResult</code> adds <code>entry_ts</code>, <code>exit_ts</code>, <code>duration_ns</code> when timestamps
+are supplied. Both inherit all <code>Result</code> statistics methods.</p>
+<hr />
+<h2 id="sweepresult-kbtsweepresult">SweepResult (<code>kbt.SweepResult</code>)<a class="headerlink" href="#sweepresult-kbtsweepresult" title="Permanent link">&para;</a></h2>
+<p>Attributes: <code>results</code> (list of <code>Result</code>), <code>param_names</code>, <code>grid</code>.</p>
 <table>
 <thead>
 <tr>
@@ -787,77 +1301,137 @@
 </thead>
 <tbody>
 <tr>
-<td><code>long_entry / short_entry / long_exit / short_exit(rule)</code></td>
-<td>rule expression string or boolean array</td>
+<td><code>best(metric="net_sharpe", minimize=False)</code></td>
+<td>best Result by metric (cached/batched stats)</td>
 </tr>
 <tr>
-<td><code>params(**grid)</code> / <code>param(name, values)</code></td>
-<td>parameter grid for <code>sweep</code></td>
+<td><code>top(n=10, metric="net_sharpe", minimize=False)</code></td>
+<td>sorted Results</td>
 </tr>
 <tr>
-<td><code>stop_loss</code> / <code>take_profit(ticks=, tick_size=, pct=, fraction=)</code></td>
-<td>risk brackets</td>
+<td><code>to_records()</code> / <code>to_dataframe()</code></td>
+<td>flat records/DataFrame (<code>param_*</code> + stats)</td>
 </tr>
 <tr>
-<td><code>trailing_stop(...)</code>, <code>breakeven(trigger=...)</code>, <code>exit_after_bars(n)</code></td>
-<td>exit management</td>
+<td><code>heatmap(x, y, metric="net_sharpe")</code></td>
+<td>2-D metric grid/DataFrame</td>
 </tr>
 <tr>
-<td><code>entry_orders("market"|"limit"|"stop", ..., ttl_bars=)</code></td>
-<td>entry order type</td>
+<td><code>robustness(metric="net_sharpe")</code></td>
+<td>plateau score = mean of self + immediate grid neighbours</td>
 </tr>
 <tr>
-<td><code>partial_take_profit(fraction, second_target_...)</code></td>
-<td>scale-out at first target</td>
+<td><code>top_configs(n=10, metric="net_sharpe", by="metric"|"plateau")</code></td>
+<td>top configs/plateau rows</td>
 </tr>
 <tr>
-<td><code>sizing("fixed"|"risk"|"notional"|"leverage", value)</code></td>
-<td>position sizing</td>
+<td><code>validation_report(*, metric="net_sharpe", n_splits=10, max_combos=256, purge_days=0, embargo_days=0, seed=42)</code></td>
+<td>PBO/CSCV, per-trial variance and DSR of best</td>
 </tr>
 <tr>
-<td><code>fees(frac=/per_side=)</code>, <code>slippage(frac=/ticks=)</code></td>
-<td>costs</td>
-</tr>
-<tr>
-<td><code>price_multiplier(x)</code>, <code>initial_cash(x)</code></td>
-<td>contract multiplier / capital</td>
+<td><code>to_parquet(path)</code> / <code>save(directory, metric="net_sharpe")</code></td>
+<td>persist sweep/best/robustness</td>
 </tr>
 </tbody>
 </table>
-<h2 id="running">Running<a class="headerlink" href="#running" title="Permanent link">&para;</a></h2>
-<ul>
-<li><code>strategy.run(data, params=..., day_end=..., record_trades=True) -&gt; Result</code></li>
-<li><code>strategy.sweep(data, grid, workers=N) -&gt; SweepResult</code></li>
-<li><code>strategy.random_sweep(data, {"thr": (lo, hi)}, n_samples=...) -&gt; SweepResult</code></li>
-<li><code>strategy.walk_forward(data, train_days=..., test_days=...) -&gt; WalkForwardResult</code></li>
-<li><code>kbt.from_signals(open_=..., high=..., low=..., close=..., long_entry=..., ...) -&gt; Result</code></li>
-</ul>
-<h2 id="result">Result<a class="headerlink" href="#result" title="Permanent link">&para;</a></h2>
-<p><code>stats()</code>, <code>summary()</code>, <code>equity()</code>, <code>returns()</code>, <code>drawdown()</code>, <code>trades()</code>,
-<code>monthly_returns()</code>, <code>drawdowns_table()</code>, <code>validation_report()</code>, <code>to_dict()</code>,
-<code>to_html(path=...)</code>, <code>export(dir)</code>, <code>plot()</code>.</p>
-<h2 id="sweepresult">SweepResult<a class="headerlink" href="#sweepresult" title="Permanent link">&para;</a></h2>
-<p><code>best(metric)</code>, <code>to_dataframe()</code>, <code>heatmap(x, y)</code>, <code>top_configs(by="plateau")</code>,
-<code>robustness(metric)</code>, <code>validation_report()</code> (PBO + DSR), <code>to_parquet(path)</code>,
-<code>save(dir)</code>.</p>
-<h2 id="validation-kbtvalidation">Validation (<code>kbt.validation</code>)<a class="headerlink" href="#validation-kbtvalidation" title="Permanent link">&para;</a></h2>
-<p><code>monte_carlo</code>, <code>deflated_sharpe_ratio</code>, <code>expected_max_sharpe</code>, <code>pbo_cscv</code>,
-<code>walk_forward_splits</code>.</p>
+<p>Uncached result statistics are computed in one Rust batch call where possible;
+<code>validation_report</code> builds the daily-return matrix in Rust.</p>
+<h2 id="walkforwardresult-kbtwalkforwardresult">WalkForwardResult (<code>kbt.WalkForwardResult</code>)<a class="headerlink" href="#walkforwardresult-kbtwalkforwardresult" title="Permanent link">&para;</a></h2>
+<p>Attributes: <code>windows</code> (list of dicts: <code>window</code>, <code>train_days</code>, <code>test_days</code>,
+<code>selected_params</code>, <code>train_objective</code>, <code>test_return_pct</code>, <code>test_sharpe</code>,
+<code>test_trades</code>), <code>combined_equity</code> (chained test equity), <code>param_names</code>.
+Properties/methods: <code>positive_frac</code>, <code>summary()</code>, <code>to_dataframe()</code>.</p>
+<hr />
 <h2 id="metrics-kbtmetrics">Metrics (<code>kbt.metrics</code>)<a class="headerlink" href="#metrics-kbtmetrics" title="Permanent link">&para;</a></h2>
-<p><code>sharpe</code>, <code>sortino</code>, <code>calmar</code>, <code>max_drawdown</code>, <code>drawdown_duration</code>, <code>cagr</code>,
-<code>profit_factor</code>, <code>trade_stats</code>, <code>drawdowns_table</code>, <code>distribution_stats</code>,
-<code>alpha_beta</code>, <code>monthly_returns</code>, <code>stats</code>.</p>
-<h2 id="tick-l2-kbttick">Tick / L2 (<code>kbt.tick</code>)<a class="headerlink" href="#tick-l2-kbttick" title="Permanent link">&para;</a></h2>
-<p><code>microprice</code>, <code>spread_ticks</code>, <code>order_book_imbalance</code>, <code>depth_imbalance</code>,
-<code>order_flow_imbalance</code>, <code>trade_flow_imbalance</code>, <code>trade_delta</code>, <code>depth_vwap</code>,
-<code>l2_features</code>, <code>simulate_ticks</code>, <code>simulate_l2</code>, <code>TickResult</code>,
-<code>ticks_from_dataframe</code>, <code>l2_from_dataframe</code>, <code>load_ticks</code>, <code>load_l2</code>.</p>
+<p><code>daily_returns(day_eq, base=1.0)</code>, <code>sharpe(returns, periods_per_year=252,
+rf=0.0)</code>, <code>sortino</code>, <code>calmar(day_eq)</code>, <code>max_drawdown(day_eq)</code>,
+<code>drawdown_duration(day_eq)</code>, <code>total_return</code>, <code>cagr</code>, <code>profit_factor(pnls)</code>,
+<code>trade_stats(pnls)</code>, <code>monthly_returns(day_eq, day_labels)</code>,
+<code>drawdowns_table(day_eq, day_labels=None)</code>, <code>distribution_stats(returns)</code>,
+<code>alpha_beta(returns, benchmark_returns, periods_per_year=252)</code>,
+<code>stats(day_eq, pnls=(), ..., trading_days_per_year=252,
+trading_days_per_month=21, max_drawdown_pct=None,
+max_drawdown_duration_bars=None)</code>. Undefined statistics return <code>None</code> rather
+than invented boundary values. <code>TRADING_DAYS_PER_YEAR = 252</code>,
+<code>TRADING_DAYS_PER_MONTH = 21</code>.</p>
+<h2 id="validation-kbtvalidation">Validation (<code>kbt.validation</code>)<a class="headerlink" href="#validation-kbtvalidation" title="Permanent link">&para;</a></h2>
+<ul>
+<li><code>expected_max_sharpe(var_sr, n_trials, mean_sharpe=0.0)</code></li>
+<li><code>deflated_sharpe_ratio(returns, *, n_trials, var_sr, skew=None, kurtosis=None)</code></li>
+<li><code>pbo_cscv(returns_matrix, *, n_splits=10, purge_days=0, embargo_days=0, max_combos=512, seed=42)</code> — T×N daily returns matrix; returns PBO and logit summary.</li>
+<li><code>monte_carlo(day_eq_or_returns, *, is_returns=False, n_paths=1000, block_days=None, seed=42, sample_paths=0)</code> — circular block bootstrap percentiles; optional sample equity curves.</li>
+<li><code>walk_forward_splits(n_days, train_days, test_days, anchored=False)</code> — yields <code>(train_idx, test_idx)</code> numpy arrays.</li>
+</ul>
+<h2 id="io-kbtio">IO (<code>kbt.io</code>)<a class="headerlink" href="#io-kbtio" title="Permanent link">&para;</a></h2>
+<ul>
+<li><code>to_frame(data) -&gt; dict[str, np.ndarray]</code> — normalizes dict/DataFrame to contiguous float64 columns; aliases timestamp names to <code>ts_event</code> (int64 ns); validates required columns and equal lengths.</li>
+<li><code>load_csv(path, columns=None)</code>, <code>load_parquet(path, columns=None)</code> — Rust streaming readers with projection pushdown and zero-copy NumPy views where possible. CSV uses a parallel chunk parser for large files.</li>
+<li><code>_read_table(path, format=None, columns=None)</code> — raw typed columns before <code>to_frame</code> validation.</li>
+<li><code>trading_day_arrays(ts_event, tz="America/Chicago", roll_hour=17)</code> — <code>(day_ids, day_end_idx, day_labels)</code>; native Chicago DST/roll-hour grouping, pandas fallback for other timezones/pre-2007.</li>
+<li><code>day_end_from_day_ids(day_ids)</code> — <code>(day_end_idx, day_labels)</code>.</li>
+</ul>
+<h2 id="tick-l2-orderflow-kbttick">Tick / L2 orderflow (<code>kbt.tick</code>)<a class="headerlink" href="#tick-l2-orderflow-kbttick" title="Permanent link">&para;</a></h2>
+<p>Features: <code>microprice(bid, ask, bid_size, ask_size)</code>,
+<code>order_book_imbalance(bid_size, ask_size)</code>,
+<code>depth_imbalance(bid_sizes, ask_sizes)</code> (2-D <code>(n, levels)</code>),
+<code>order_flow_imbalance(bid, ask, bid_size, ask_size)</code>,
+<code>trade_flow_imbalance(trade_size, trade_side, window=100)</code>,
+<code>trade_delta(trade_size, trade_side)</code>, <code>spread_ticks(bid, ask, tick_size=0.25)</code>,
+<code>depth_vwap(bid_px, bid_sz, ask_px, ask_sz, *, side="buy", contracts=1.0)</code>,
+<code>l2_features(bid_px, bid_sz, ask_px, ask_sz, *, tick_size=0.25, trade_size=None, trade_side=None, window=100)</code>
+returning <code>mid</code>, <code>microprice</code>, <code>microprice_dev</code>, <code>spread</code>, <code>spread_ticks</code>,
+<code>obi</code>, <code>depth_imbalance</code>, <code>ofi</code> and optional <code>trade_imbalance</code>, <code>cum_delta</code>.</p>
+<p>Simulators: <code>simulate_ticks(bid, ask, long_entry, long_exit, short_entry,
+short_exit, *, bid_size=None, ask_size=None, timestamps=None, day_end=None,
+tick_size=0.25, contracts=1.0, stop_ticks=None, target_ticks=None,
+slippage_ticks=1, latency_events=0, fee_per_side_usd=0.0, multiplier=1.0,
+init_cash=100000.0, name="ticks")</code> and <code>simulate_l2(bid_px, bid_sz, ask_px,
+ask_sz, ...)</code> with market-order depth sweeping. Signals fill at
+<code>i + 1 + latency_events</code>. Data helpers: <code>ticks_from_dataframe</code>,
+<code>l2_from_dataframe</code>, <code>load_ticks</code>, <code>load_l2</code>.</p>
 <h2 id="options-kbtoptions">Options (<code>kbt.options</code>)<a class="headerlink" href="#options-kbtoptions" title="Permanent link">&para;</a></h2>
-<p><code>bs_price</code>, <code>bs_greeks</code>, <code>implied_volatility</code>, <code>expiry_payoff</code>/<code>option_payoff</code>,
-<code>OptionLeg</code>, <code>OptionResult</code>, <code>simulate_options</code>; structures: <code>long_call</code>,
-<code>short_call</code>, <code>long_put</code>, <code>short_put</code>, <code>long_straddle</code>, <code>short_straddle</code>,
-<code>long_strangle</code>, <code>short_strangle</code>, <code>bull_call_spread</code>, <code>bear_call_spread</code>,
-<code>bull_put_spread</code>, <code>bear_put_spread</code>, <code>iron_condor</code>, <code>collar</code>.</p>
+<p>Pricing wrappers broadcast over array inputs: <code>bs_price(spot, strike, t, rate,
+vol, right="call", dividend=0.0)</code>, <code>bs_greeks(...) -&gt; {delta, gamma, vega,
+theta, rho}</code>, <code>implied_volatility(price, spot, strike, t, rate, right="call",
+dividend=0.0)</code> (NaN when no no-arbitrage solution). <code>expiry_payoff(legs, spot,
+premiums=None)</code> (alias <code>option_payoff</code>) returns expiry intrinsic or net PnL.</p>
+<p><code>OptionLeg(right, strike, quantity=1.0, expiry_idx=None, multiplier=100.0,
+vol=None)</code> validates positive strike/multiplier, non-zero finite quantity and
+positive vol. Factories: <code>long_call</code>, <code>short_call</code>, <code>long_put</code>, <code>short_put</code>,
+<code>long_straddle</code>, <code>short_straddle</code>, <code>long_strangle</code>, <code>short_strangle</code>,
+<code>bull_call_spread</code>, <code>bear_call_spread</code>, <code>bull_put_spread</code>, <code>bear_put_spread</code>,
+<code>iron_condor</code>, <code>collar</code>.</p>
+<p><code>simulate_options(legs, spot, entry_signal=None, exit_signal=None, *,
+timestamps=None, day_end=None, premiums=None, rate=0.0, dividend=0.0,
+default_vol=0.20, time_to_expiry=None, periods_per_year=252.0, contracts=1.0,
+fee_per_contract=0.0, slippage_frac=0.0, init_cash=100000.0, latency_events=0,
+name="options") -&gt; OptionResult</code>. Signal at <code>i</code> fills at
+<code>i + 1 + latency_events</code>; expiry settles at intrinsic; end-of-data marks at last
+premium. Premium paths may be observed (<code>premiums</code>: one series per leg, scalar
+or length-n) or Black-Scholes model-priced.</p>
+<h2 id="rules-and-indicators">Rules and indicators<a class="headerlink" href="#rules-and-indicators" title="Permanent link">&para;</a></h2>
+<ul>
+<li><code>kbt.compile_expression(expr, column_names, param_names=()) -&gt; CompiledExpression</code>; <code>ce.eval(columns, params=None, n=None)</code> returns bool array; <code>ce.eval_bits(...)</code> returns little-endian uint64 bitset. Supported syntax: constants, columns/params, <code>+ - * / % **</code>, comparisons (chained), <code>&amp; | ~ and or not</code>, <code>x if cond else y</code>, whitelisted helpers (<code>abs</code>, <code>clip</code>, <code>shift</code>, <code>diff</code>, <code>change</code>, rolling mean/std/min/max, <code>sma</code>, <code>ema</code>, <code>wma</code>, <code>rsi</code>, <code>atr</code>, <code>vwap</code>, <code>zscore</code>, <code>cross_above/below</code>, <code>sqrt</code>, <code>exp</code>, <code>log</code>, <code>floor</code>, <code>ceil</code>, <code>round</code>, <code>isnan</code>, <code>where</code>, <code>min</code>, <code>max</code>, <code>bb_upper/lower</code>). Unknown names/invalid syntax raise <code>RuleError</code>.</li>
+<li><code>kbt.indicators</code>: <code>shift</code>, <code>diff</code>, <code>change</code>, <code>sma</code>, <code>ema</code>, <code>wma</code>, <code>rsi</code>, <code>atr</code>, <code>true_range</code>, <code>vwap</code>, <code>rolling_mean</code>, <code>rolling_std</code>, <code>rolling_min</code>, <code>rolling_max</code>, <code>zscore</code>, <code>bollinger_bands</code>, <code>bb_upper</code>, <code>bb_lower</code>, <code>cross_above</code>, <code>cross_below</code>, <code>clip</code>, <code>abs_</code>.</li>
+</ul>
+<h2 id="reporting-and-plotting">Reporting and plotting<a class="headerlink" href="#reporting-and-plotting" title="Permanent link">&para;</a></h2>
+<ul>
+<li><code>kbt.report.tearsheet_html(result, title=None)</code> / <code>svg_equity(day_eq)</code> — standalone dark HTML page with native SVG equity/drawdown charts, stats table, monthly returns and first-50 trade preview.</li>
+<li><code>kbt.plotting</code>: optional matplotlib wrappers <code>plot_equity</code>, <code>plot_drawdown</code>, <code>plot_tearsheet</code>, <code>plot_param_heatmap</code>, <code>plot_mc</code> (<code>pip install "kolibribt[plot]"</code>).</li>
+</ul>
+<h2 id="low-level-fast-primitives">Low-level fast primitives<a class="headerlink" href="#low-level-fast-primitives" title="Permanent link">&para;</a></h2>
+<p>Exported from <code>kolibribt</code>: <code>prepare_signals</code>, <code>simulate</code>, <code>simulate_sparse</code>
+(pure-Python reference), <code>scan_gt</code>, <code>scan_lt</code>, <code>scan_symmetric</code>,
+<code>prepare_signals_fast</code>, <code>prepare_blocks</code>, <code>simulate_fast</code>,
+<code>simulate_fast_bits</code>, <code>run_threshold</code>, <code>sweep_thresholds</code>, <code>to_bits</code>,
+<code>bits_from_indices</code>, <code>bitsets_symmetric</code>, <code>simulate_advanced</code>. Dense scans use
+AVX2 two-pass exact-size Rust kernels with NumPy fallbacks.</p>
+<h2 id="errors">Errors<a class="headerlink" href="#errors" title="Permanent link">&para;</a></h2>
+<p>Input validation errors raise <code>ValueError</code>/<code>TypeError</code> with the offending
+argument; rule compile/eval errors raise <code>RuleError</code>. Missing optional pandas/
+pyarrow/matplotlib raises <code>ImportError</code> with an install hint. The native core
+is mandatory; missing <code>libkolibribt_core</code> raises <code>RuntimeError</code> asking for
+<code>bash rust/build.sh</code>.</p>
 
 
 
