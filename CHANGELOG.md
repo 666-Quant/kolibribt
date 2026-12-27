@@ -20,6 +20,10 @@
   split fused L2 feature kernel with contiguous output slab, Rust batch sweep
   stats/daily-return matrix, exact-size options trade buffers, multi-batch
   Feather accumulation sizing; 74 pytest tests.
+- Performance (6th pass): Rust SVG tearsheet helper and 50-row trade preview,
+  literal row builders for list trade output, adaptive options model pricing
+  (shared t/exp factors for 1–3 legs, leg-parallel for 4+ legs); 76 pytest
+  tests including threaded options pricing and report parity.
 
 ## 0.13.0
 - **Legacy JIT/Python backend removed**; the native Rust core is the only

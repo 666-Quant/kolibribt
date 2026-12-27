@@ -15,6 +15,7 @@ pub mod io_bin;
 pub mod strategy;
 pub mod simd;
 pub mod trading;
+pub mod report;
 
 #[inline(always)]
 fn next_set_bit(bits: &[u64], n: usize, start: usize) -> usize {

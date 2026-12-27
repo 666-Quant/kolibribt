@@ -269,6 +269,11 @@ def _configure(lib: ctypes.CDLL) -> None:
         lib.kbt_pack_bits.restype = None
         lib.kbt_bits_from_indices.argtypes = [vp, sz, sz, vp]
         lib.kbt_bits_from_indices.restype = None
+    if hasattr(lib, "kbt_report_svg_polyline"):
+        lib.kbt_report_svg_polyline.argtypes = [vp, sz, ctypes.c_int32, ctypes.c_int32, vp, sz, vp, vp]
+        lib.kbt_report_svg_polyline.restype = ctypes.c_int32
+        lib.kbt_report_free.argtypes = [vp, sz]
+        lib.kbt_report_free.restype = None
     if hasattr(lib, "kbt_count_bits"):
         lib.kbt_count_bits.argtypes = [vp, sz]
         lib.kbt_count_bits.restype = ctypes.c_uint64
@@ -2325,6 +2330,32 @@ def options_simulate(
         "max_drawdown_pct": float(dd.value),
         "max_drawdown_duration_bars": int(dur.value),
     }
+
+
+def svg_polyline(values, width: int = 720, height: int = 160, color: str = "#2563eb"):
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_report_svg_polyline"):
+        return None
+    vals = np.ascontiguousarray(np.asarray(values, dtype=np.float64).reshape(-1))
+    n = int(vals.shape[0])
+    if n == 0:
+        return ""
+    cb = str(color).encode("utf-8")
+    out_ptr = ctypes.c_void_p(0)
+    out_len = ctypes.c_size_t(0)
+    rc = lib.kbt_report_svg_polyline(
+        vals.ctypes.data, n, int(width), int(height),
+        cb, len(cb), ctypes.byref(out_ptr), ctypes.byref(out_len),
+    )
+    if rc != 0:
+        return None
+    ln = int(out_len.value)
+    if not out_ptr.value or ln == 0:
+        return ""
+    try:
+        return ctypes.string_at(int(out_ptr.value), ln).decode("utf-8")
+    finally:
+        lib.kbt_report_free(int(out_ptr.value), ln)
 
 
 def ind_available() -> bool:

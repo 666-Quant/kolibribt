@@ -157,8 +157,93 @@ class Result:
     @staticmethod
     def _columns_to_rows(cols: dict[str, np.ndarray]) -> list[dict[str, Any]]:
         keys = list(cols.keys())
+        if keys == ["trade", "symbol", "side", "entry_idx", "exit_idx", "entry_price",
+                    "exit_price", "reason", "bars_held", "pnl"]:
+            a, b, c, d, e, f, g, h, i, j = (np.asarray(cols[k]).tolist() for k in keys)
+            return [
+                {"trade": t, "symbol": sy, "side": sd, "entry_idx": ei, "exit_idx": xi,
+                 "entry_price": ep, "exit_price": xp, "reason": rs, "bars_held": bh, "pnl": p}
+                for t, sy, sd, ei, xi, ep, xp, rs, bh, p in zip(a, b, c, d, e, f, g, h, i, j)
+            ]
+        if keys == ["trade", "symbol", "side", "entry_idx", "exit_idx", "entry_price",
+                    "exit_price", "reason", "bars_held", "pnl", "entry_ts", "exit_ts", "duration_ns"]:
+            a, b, c, d, e, f, g, h, i, j, k1, l1, m1 = (np.asarray(cols[k]).tolist() for k in keys)
+            return [
+                {"trade": t, "symbol": sy, "side": sd, "entry_idx": ei, "exit_idx": xi,
+                 "entry_price": ep, "exit_price": xp, "reason": rs, "bars_held": bh, "pnl": p,
+                 "entry_ts": ets, "exit_ts": xts, "duration_ns": dur}
+                for t, sy, sd, ei, xi, ep, xp, rs, bh, p, ets, xts, dur in zip(
+                    a, b, c, d, e, f, g, h, i, j, k1, l1, m1)
+            ]
+        if keys == ["trade", "entry_idx", "exit_idx", "exit_reason", "entry_value",
+                    "exit_value", "fees", "pnl"]:
+            a, b, c, d, e, f, g, h = (np.asarray(cols[k]).tolist() for k in keys)
+            return [
+                {"trade": t, "entry_idx": ei, "exit_idx": xi, "exit_reason": er,
+                 "entry_value": ev, "exit_value": xv, "fees": fe, "pnl": p}
+                for t, ei, xi, er, ev, xv, fe, p in zip(a, b, c, d, e, f, g, h)
+            ]
+        if keys == ["trade", "entry_idx", "exit_idx", "exit_reason", "entry_value",
+                    "exit_value", "fees", "pnl", "entry_ts", "exit_ts", "duration_ns"]:
+            a, b, c, d, e, f, g, h, i, j, k1 = (np.asarray(cols[k]).tolist() for k in keys)
+            return [
+                {"trade": t, "entry_idx": ei, "exit_idx": xi, "exit_reason": er,
+                 "entry_value": ev, "exit_value": xv, "fees": fe, "pnl": p,
+                 "entry_ts": ets, "exit_ts": xts, "duration_ns": dur}
+                for t, ei, xi, er, ev, xv, fe, p, ets, xts, dur in zip(
+                    a, b, c, d, e, f, g, h, i, j, k1)
+            ]
         vals = [np.asarray(cols[k]).tolist() for k in keys]
         return [dict(zip(keys, row)) for row in zip(*vals)]
+
+    def _trade_preview_rows(self, limit: int = 50) -> list[dict[str, Any]]:
+        """First ``limit`` trade rows without materialising a huge full table."""
+        limit = max(0, int(limit))
+        ta = self.trade_arrays
+        n_tr = len(self.pnls)
+        if ta is None or n_tr != len(ta.get("entry_idx", ())) or limit >= n_tr:
+            return self.trades(pandas=False)[:limit]
+        m = limit
+        side = np.asarray(ta["side"][:m])
+        reason = np.asarray(ta["reason"][:m])
+        entry_idx = np.asarray(ta["entry_idx"][:m], dtype=np.int64).tolist()
+        exit_idx = np.asarray(ta["exit_idx"][:m], dtype=np.int64).tolist()
+        entry_price = np.asarray(ta["entry_price"][:m], dtype=np.float64).tolist()
+        exit_price = np.asarray(ta["exit_price"][:m], dtype=np.float64).tolist()
+        pnls = np.asarray(self.pnls[:m], dtype=np.float64).tolist()
+        if ta.get("symbol") is not None:
+            syms = np.asarray(ta["symbol"], dtype=object)[:m].tolist()
+        else:
+            syms = [self.symbol] * m
+        ts = getattr(self, "timestamps", None)
+        rows: list[dict[str, Any]] = []
+        for i in range(m):
+            si = int(side[i])
+            ri = int(reason[i])
+            ei = int(entry_idx[i])
+            xi = int(exit_idx[i])
+            row: dict[str, Any] = {
+                "trade": i + 1,
+                "symbol": syms[i],
+                "side": "long" if si > 0 else "short",
+                "entry_idx": ei,
+                "exit_idx": xi,
+                "entry_price": float(entry_price[i]),
+                "exit_price": float(exit_price[i]),
+                "reason": REASON_LABELS.get(ri, str(ri)),
+                "bars_held": xi - ei,
+                "pnl": float(pnls[i]),
+            }
+            if ts is not None:
+                ts_a = np.asarray(ts, dtype=np.int64).reshape(-1)
+                if 0 <= ei < len(ts_a):
+                    row["entry_ts"] = int(ts_a[ei])
+                if 0 <= xi < len(ts_a):
+                    row["exit_ts"] = int(ts_a[xi])
+                if "entry_ts" in row and "exit_ts" in row:
+                    row["duration_ns"] = int(row["exit_ts"] - row["entry_ts"])
+            rows.append(row)
+        return rows
 
     def trades(self, *, pandas: bool = True):
         """Closed trades as a DataFrame (or list of dicts).

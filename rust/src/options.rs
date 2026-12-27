@@ -49,6 +49,123 @@ pub fn bs_price_one(s: f64, k: f64, t: f64, r: f64, sigma: f64, q: f64, is_call:
     }
 }
 
+#[inline]
+fn bs_price_precomp(
+    s: f64, k: f64, t: f64, sqrt_t: f64, disc_q: f64, disc_r: f64,
+    sigma: f64, r: f64, q: f64, is_call: bool,
+) -> f64 {
+    if !(s.is_finite() && k.is_finite() && t.is_finite() && r.is_finite() && sigma.is_finite()) {
+        return f64::NAN;
+    }
+    if s <= 0.0 || k <= 0.0 {
+        return f64::NAN;
+    }
+    if t <= 0.0 || sigma <= 0.0 {
+        return if is_call { (s - k).max(0.0) } else { (k - s).max(0.0) };
+    }
+    let d1 = ((s / k).ln() + (r - q + 0.5 * sigma * sigma) * t) / (sigma * sqrt_t);
+    let d2 = d1 - sigma * sqrt_t;
+    let fwd_s = s * disc_q;
+    let fwd_k = k * disc_r;
+    if is_call {
+        if fwd_s > fwd_k {
+            let put = fwd_k * norm_cdf(-d2) - fwd_s * norm_cdf(-d1);
+            put + fwd_s - fwd_k
+        } else {
+            fwd_s * norm_cdf(d1) - fwd_k * norm_cdf(d2)
+        }
+    } else if fwd_k > fwd_s {
+        let call = fwd_s * norm_cdf(d1) - fwd_k * norm_cdf(d2);
+        call - fwd_s + fwd_k
+    } else {
+        fwd_k * norm_cdf(-d2) - fwd_s * norm_cdf(-d1)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn model_prices_range(
+    s: &[f64], strikes: &[f64], is_call: &[u8], vols: &[f64], expiries: &[i64],
+    n_legs: usize, n: usize, rate: f64, dividend: f64, periods_per_year: f64,
+    t_ov: Option<&[f64]>, shared_t: bool, out: *mut f64, start: usize, end: usize,
+) {
+    const BLOCK: usize = 8192;
+    if shared_t {
+        let mut t_buf = vec![0.0f64; BLOCK];
+        let mut sqrt_buf = vec![0.0f64; BLOCK];
+        let mut dq_buf = vec![0.0f64; BLOCK];
+        let mut dr_buf = vec![0.0f64; BLOCK];
+        let e0 = expiries[0];
+        let mut b = start;
+        while b < end {
+            let len = (end - b).min(BLOCK);
+            for j in 0..len {
+                let i = b + j;
+                let t = match t_ov {
+                    Some(tv) => tv[i],
+                    None => ((e0 as f64 - i as f64) / periods_per_year).max(0.0),
+                };
+                t_buf[j] = t;
+                sqrt_buf[j] = t.sqrt();
+                dq_buf[j] = (-dividend * t).exp();
+                dr_buf[j] = (-rate * t).exp();
+            }
+            for k in 0..n_legs {
+                let e = expiries[k].clamp(0, n.saturating_sub(1) as i64) as usize;
+                let strike = strikes[k];
+                let ic = is_call[k] != 0;
+                let vol = vols[k];
+                let iv = model_intrinsic(s[e], strike, ic);
+                for j in 0..len {
+                    let i = b + j;
+                    let v = if i < e {
+                        bs_price_precomp(
+                            s[i], strike, t_buf[j], sqrt_buf[j], dq_buf[j], dr_buf[j],
+                            vol, rate, dividend, ic,
+                        )
+                    } else { iv };
+                    *out.add(k * n + i) = v;
+                }
+            }
+            b += len;
+        }
+    } else {
+        let mut t_buf = vec![0.0f64; BLOCK];
+        let mut sqrt_buf = vec![0.0f64; BLOCK];
+        let mut dq_buf = vec![0.0f64; BLOCK];
+        let mut dr_buf = vec![0.0f64; BLOCK];
+        for k in 0..n_legs {
+            let e = expiries[k].clamp(0, n.saturating_sub(1) as i64) as usize;
+            let strike = strikes[k];
+            let ic = is_call[k] != 0;
+            let vol = vols[k];
+            let iv = model_intrinsic(s[e], strike, ic);
+            let mut b = start;
+            while b < end {
+                let len = (end - b).min(BLOCK);
+                for j in 0..len {
+                    let i = b + j;
+                    let t = ((expiries[k] as f64 - i as f64) / periods_per_year).max(0.0);
+                    t_buf[j] = t;
+                    sqrt_buf[j] = t.sqrt();
+                    dq_buf[j] = (-dividend * t).exp();
+                    dr_buf[j] = (-rate * t).exp();
+                }
+                for j in 0..len {
+                    let i = b + j;
+                    let v = if i < e {
+                        bs_price_precomp(
+                            s[i], strike, t_buf[j], sqrt_buf[j], dq_buf[j], dr_buf[j],
+                            vol, rate, dividend, ic,
+                        )
+                    } else { iv };
+                    *out.add(k * n + i) = v;
+                }
+                b += len;
+            }
+        }
+    }
+}
+
 pub struct Greeks {
     pub delta: f64,
     pub gamma: f64,
@@ -498,45 +615,77 @@ pub unsafe extern "C" fn kbt_options_model_prices(
     rate: f64, dividend: f64, periods_per_year: f64,
     t_override: *const f64, out: *mut f64,
 ) {
+    if n == 0 || n_legs == 0 { return; }
     let s = s_f64(spot, n);
     let strikes_s = s_f64(strikes, n_legs);
     let ic_s = std::slice::from_raw_parts(is_call, n_legs);
     let vol_s = s_f64(vols, n_legs);
     let exp_s = s_i64(expiries, n_legs);
     let t_ov = if t_override.is_null() { None } else { Some(s_f64(t_override, n)) };
-    let out_s = m_f64(out, n_legs * n);
-    let compute = |k: usize, dst: &mut [f64]| {
-        let strike = strikes_s[k];
-        let is_c = ic_s[k] != 0;
-        let vol = vol_s[k];
-        let e = exp_s[k].clamp(0, n.saturating_sub(1) as i64) as usize;
-        let iv = model_intrinsic(s[e], strike, is_c);
-        let mut i = 0usize;
-        while i < e {
-            let t = match t_ov {
-                Some(tv) => tv[i],
-                None => ((exp_s[k] as f64 - i as f64) / periods_per_year).max(0.0),
-            };
-            dst[i] = bs_price_one(s[i], strike, t, rate, vol, dividend, is_c);
-            i += 1;
-        }
-        for v in dst[e..].iter_mut() { *v = iv; }
-    };
-    let workers = if n >= 16384 && n_legs > 1 { n_legs.min(8) } else { 1 };
-    if workers <= 1 {
-        for k in 0..n_legs {
-            compute(k, &mut out_s[k * n..(k + 1) * n]);
+    let e0 = exp_s[0];
+    let same_expiry = exp_s.iter().all(|&e| e == e0);
+    let shared_t = same_expiry || t_ov.is_some();
+    let avail = std::thread::available_parallelism().map(|v| v.get()).unwrap_or(1).min(8);
+    // When there are already enough legs to saturate the cores, the original
+    // one-leg-per-thread path has the lowest overhead. For 1..avail-1 legs,
+    // split each leg across event chunks and share t/exp factors across legs.
+    if n >= 16384 && n_legs >= avail {
+        let out_s = m_f64(out, n_legs * n);
+        let compute = |k: usize, dst: &mut [f64]| {
+            let strike = strikes_s[k];
+            let is_c = ic_s[k] != 0;
+            let vol = vol_s[k];
+            let e = exp_s[k].clamp(0, n.saturating_sub(1) as i64) as usize;
+            let iv = model_intrinsic(s[e], strike, is_c);
+            let mut i = 0usize;
+            while i < e {
+                let t = match t_ov {
+                    Some(tv) => tv[i],
+                    None => ((exp_s[k] as f64 - i as f64) / periods_per_year).max(0.0),
+                };
+                dst[i] = bs_price_one(s[i], strike, t, rate, vol, dividend, is_c);
+                i += 1;
+            }
+            for v in dst[e..].iter_mut() { *v = iv; }
+        };
+        let lw = n_legs.min(8);
+        if lw <= 1 {
+            for k in 0..n_legs { compute(k, &mut out_s[k * n..(k + 1) * n]); }
+        } else {
+            std::thread::scope(|scope| {
+                for (k, dst) in out_s.chunks_mut(n).enumerate().take(n_legs) {
+                    let compute_ref = &compute;
+                    scope.spawn(move || compute_ref(k, dst));
+                }
+            });
         }
         return;
     }
+    let workers = if n >= 16384 { avail.min((n + 8191) / 8192).max(1) } else { 1 };
+    if workers <= 1 {
+        model_prices_range(
+            s, strikes_s, ic_s, vol_s, exp_s, n_legs, n, rate, dividend,
+            periods_per_year, t_ov, shared_t, out, 0, n,
+        );
+        return;
+    }
+    let chunk = (n + workers - 1) / workers;
+    let out_addr = out as usize;
     std::thread::scope(|scope| {
-        for (k, dst) in out_s.chunks_mut(n).enumerate().take(n_legs) {
-            let compute_ref = &compute;
-            scope.spawn(move || compute_ref(k, dst));
+        for w in 0..workers {
+            let start = w * chunk;
+            if start >= n { break; }
+            let end = (start + chunk).min(n);
+            scope.spawn(move || {
+                let out_ptr = out_addr as *mut f64;
+                model_prices_range(
+                    s, strikes_s, ic_s, vol_s, exp_s, n_legs, n, rate, dividend,
+                    periods_per_year, t_ov, shared_t, out_ptr, start, end,
+                );
+            });
         }
     });
 }
-
 
 #[inline]
 unsafe fn set_err_msg(err: *mut u8, cap: usize, msg: &str) {

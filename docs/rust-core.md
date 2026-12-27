@@ -20,7 +20,8 @@ C ABI shared library (`kolibribt/_native/libkolibribt_core.so|dylib|dll`).
 | `rust/src/trading.rs` | CME/Chicago DST-aware trading-day grouping from epoch-ns timestamps (parity-tested against pandas) |
 | `rust/src/io_csv.rs`, `io_parquet.rs`, `io_bin.rs` | streaming CSV/Parquet/Feather readers, column-projection pushdown (`kbt_io_open_proj`) and Rust-owned column handles for zero-copy NumPy views |
 | `rust/src/rules.rs` | safe rule DSL parser/validator/evaluator (float64 arrays, functions/indicators, bitset output) |
-| `rust/src/options.rs` | Black-Scholes price/greeks (cancellation-safe OTM/parity), bracketed Newton implied volatility, explicit premium preparation/settlement, expiry payoff, multi-leg options backtester |
+| `rust/src/options.rs` | Black-Scholes price/greeks (cancellation-safe OTM/parity), bracketed Newton implied volatility, explicit premium preparation/settlement, expiry payoff, adaptive chunk/leg-parallel model premium pricing, multi-leg options backtester |
+| `rust/src/report.rs` | native SVG polyline/drawdown chart helper for HTML tearsheets |
 | `rust/src/bin/kolibri_rs.rs` | pure-Rust CLI: `bench`, `run <csv> <spec.json>`, `sweep <csv> <spec.json>` |
 
 The Rust core is the only backend (`KOLIBRIBT_BACKEND=rust` or `auto`). The
@@ -95,6 +96,10 @@ can be reproduced with the command in the repo root.
   `Result.trades()`, `TickResult.trades()` and `OptionResult.trades()` build
   columnar pandas frames (and fast list rows) directly from result arrays, with
   lazy option-trade row materialisation.
+- `kbt_options_model_prices` uses leg-per-thread when legs saturate the cores
+  and event-chunk parallelism with shared `t`/`exp` factors for fewer legs;
+  `kbt_report_svg_polyline` moves SVG point formatting to Rust and tearsheet
+  trade previews only materialise the first 50 rows.
 
 ## Native benchmark snapshot
 

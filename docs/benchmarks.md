@@ -143,3 +143,27 @@ daily-return matrices (`kbt_metric_stats_batch`,
 Feather accumulation from actual row counts, and trims a redundant NumPy copy
 in `io.to_frame`. Options BS pricing remains compute-bound; the small explicit
 path is dominated by premium preparation + simulation at the ~5 ms level.
+
+
+Sixth pass (measured against commit `6924f15`, same machine; synthetic timing data):
+
+| workload | before | after | speedup |
+| --- | ---: | ---: | ---: |
+| options model pricing, 1 leg × 200k events | 16.9 ms | 8.8 ms | **~1.92× faster** |
+| options model-priced backtest, 1 leg × 200k events | 19.1 ms | 11.2 ms | **~1.71× faster** |
+| options model-priced 4 legs / explicit 4 legs (200k) | 30.9 / 4.94 ms | 30.5 / 4.97 ms | ~unchanged (4 cores / floor) |
+| `Result.trades()` 150k trades (list of dicts) | 222.2 ms | 167.8 ms | **~1.32× faster** |
+| `TickResult.trades()` 100k trades (list of dicts) | 194.6 ms | 146.4 ms | **~1.33× faster** |
+| `tearsheet_html` with 150k-trade strategy | 39.1 ms | 1.00 ms | **~39× faster** |
+| SVG equity polyline, 5k daily points | 5.28 ms | 1.63 ms | **~3.23× faster** |
+
+This pass adds `rust/src/report.rs` (`kbt_report_svg_polyline` /
+`kbt_report_free`) and native SVG path in `report.py`, a trade-preview path
+that renders the first 50 tearsheet rows without building a full DataFrame,
+fixed-schema literal dict row builders for list trade output, and adaptive
+options model pricing: one-leg-per-thread when legs already saturate the cores,
+otherwise split each leg over event chunks with shared `t`/`exp` factors
+(1-leg model paths ~1.7–1.9× faster; 4-leg runs remain at the same floor).
+An on-demand raw-premium simulation path was benchmarked and dropped because
+it was slower than the prepared leg-major matrix; options explicit paths stay
+at the prepared Rust implementation.

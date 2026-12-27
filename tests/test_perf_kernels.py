@@ -851,3 +851,77 @@ def test_metric_stats_batch_and_daily_returns_matrix_match_fallback(monkeypatch)
     slow_rep = sw2.validation_report(n_splits=4, max_combos=8)
     assert fast_rep["pbo"] == slow_rep["pbo"]
     assert fast_rep["var_sr"] == pytest.approx(slow_rep["var_sr"], abs=1e-15)
+
+
+def test_options_model_prices_parallel_paths_mixed_expiry_and_one_leg():
+    if not _rust.available():
+        pytest.skip("native core missing")
+    n = 20_000
+    s = np.linspace(80.0, 125.0, n)
+    rate, div, ppy = 0.03, 0.01, 252.0
+    # 1 leg -> event-chunk path
+    exp1 = n - 10
+    m1 = _rust.options_model_prices(s, [100.0], [True], [0.24], [exp1], rate, div, ppy, None)
+    tt = np.maximum((float(exp1) - np.arange(n, dtype=np.float64)) / ppy, 0.0)
+    arr = np.asarray(kbt.bs_price(s, 100.0, tt, rate, 0.24, "call", div), dtype=np.float64)
+    arr[exp1:] = max(float(s[exp1]) - 100.0, 0.0)
+    np.testing.assert_allclose(m1[0], arr, rtol=0, atol=1e-13)
+    # 2 legs with different expiries -> shared_t=False chunk path
+    e0, e1 = n - 10, n - 30
+    strikes = [95.0, 105.0]
+    is_call = [True, False]
+    vols = [0.2, 0.3]
+    m2 = _rust.options_model_prices(s, strikes, is_call, vols, [e0, e1], rate, div, ppy, None)
+    for k, e in enumerate((e0, e1)):
+        t_k = np.maximum((float(e) - np.arange(n, dtype=np.float64)) / ppy, 0.0)
+        exp_k = np.asarray(kbt.bs_price(s, strikes[k], t_k, rate, vols[k],
+                                        "call" if is_call[k] else "put", div), dtype=np.float64)
+        iv = max(float(s[e]) - strikes[k], 0.0) if is_call[k] else max(strikes[k] - float(s[e]), 0.0)
+        exp_k[e:] = iv
+        np.testing.assert_allclose(m2[k], exp_k, rtol=0, atol=1e-13)
+    # t_override path (same t across legs, different expiries)
+    t_arr = np.full(n, 0.5)
+    m3 = _rust.options_model_prices(s, strikes, is_call, vols, [e0, e1], rate, div, ppy, t_arr)
+    for k, e in enumerate((e0, e1)):
+        exp_k = np.asarray(kbt.bs_price(s, strikes[k], t_arr, rate, vols[k],
+                                        "call" if is_call[k] else "put", div), dtype=np.float64)
+        iv = max(float(s[e]) - strikes[k], 0.0) if is_call[k] else max(strikes[k] - float(s[e]), 0.0)
+        exp_k[e:] = iv
+        np.testing.assert_allclose(m3[k], exp_k, rtol=0, atol=1e-13)
+    # 4 legs -> leg-parallel path (triggers only when n_legs >= available cores)
+    legs = kbt.iron_condor(90, 97, 103, 110, expiry_idx=n - 100, vol=0.22)
+    m4 = _rust.options_model_prices(s, [l.strike for l in legs], [l.right == "call" for l in legs],
+                                    [0.22] * 4, [n - 100] * 4, rate, div, ppy, None)
+    tt4 = np.maximum((float(n - 100) - np.arange(n, dtype=np.float64)) / ppy, 0.0)
+    for k, leg in enumerate(legs):
+        exp_k = np.asarray(kbt.bs_price(s, leg.strike, tt4, rate, 0.22, leg.right, div), dtype=np.float64)
+        iv = max(float(s[n - 100]) - leg.strike, 0.0) if leg.right == "call" else max(leg.strike - float(s[n - 100]), 0.0)
+        exp_k[n - 100:] = iv
+        np.testing.assert_allclose(m4[k], exp_k, rtol=0, atol=1e-13)
+
+
+def test_report_rust_svg_and_trade_preview(monkeypatch):
+    if not (_rust.available() and hasattr(_rust, "svg_polyline")):
+        pytest.skip("native report helper unavailable")
+    from kolibribt import report
+    eq = np.linspace(1.0, 1.5, 257)
+    fast_svg = report._svg_polyline(eq)
+    monkeypatch.delattr(_rust, "svg_polyline")
+    slow_svg = report._svg_polyline(eq)
+    assert fast_svg == slow_svg and "<svg" in fast_svg
+    data, de = _data(4000, 73)
+    n = len(data["close"])
+    idx = np.arange(n)
+    st = (
+        kbt.Strategy.create("rep")
+        .long_entry((idx % 23) == 0).long_exit((idx % 23) == 11)
+        .short_entry((idx % 29) == 0).short_exit((idx % 29) == 12)
+        .stop_loss(fraction=0.002).take_profit(fraction=0.004)
+    )
+    r = st.run(data, day_end=de)
+    assert r.n_trades > 50
+    preview = r._trade_preview_rows(50)
+    full = r.trades(pandas=False)
+    assert preview == full[:50]
+    html = r.to_html()
+    assert "<svg" in html and "İşlemler" in html

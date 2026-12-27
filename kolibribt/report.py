@@ -7,6 +7,8 @@ from typing import Any
 
 import numpy as np
 
+from . import _rust
+
 __all__ = ["tearsheet_html", "svg_equity"]
 
 
@@ -14,6 +16,11 @@ def _svg_polyline(values: np.ndarray, width: int = 720, height: int = 160, color
     vals = np.asarray(values, dtype=np.float64)
     if len(vals) == 0:
         return ""
+    native_fn = getattr(_rust, "svg_polyline", None)
+    if native_fn is not None and _rust.available():
+        native = native_fn(vals, int(width), int(height), str(color))
+        if native is not None:
+            return native
     vmin = float(np.min(vals))
     vmax = float(np.max(vals))
     if vmax == vmin:
@@ -69,13 +76,19 @@ def tearsheet_html(result: Any, title: str | None = None) -> str:
             monthly_html = f"<h2>Aylık getiriler</h2><table><tr><th>Ay</th><th>Getiri %</th></tr>{mrows}</table>"
     trades_html = ""
     try:
-        tdf = result.trades(pandas=True)
-        if hasattr(tdf, "head"):
-            head = tdf.head(50).to_dict("records")
-            colnames = list(tdf.columns)
-        else:
-            head = list(tdf)[:50]
+        head = None
+        preview_fn = getattr(result, "_trade_preview_rows", None)
+        if preview_fn is not None:
+            head = preview_fn(50)
             colnames = list(head[0].keys()) if head else []
+        else:
+            tdf = result.trades(pandas=True)
+            if hasattr(tdf, "head"):
+                head = tdf.head(50).to_dict("records")
+                colnames = list(tdf.columns)
+            else:
+                head = list(tdf)[:50]
+                colnames = list(head[0].keys()) if head else []
         if head and colnames:
             th = "".join(f"<th>{html.escape(str(c))}</th>" for c in colnames)
             trs = "".join(
