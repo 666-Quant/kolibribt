@@ -472,6 +472,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#zero-copy-io-and-orchestration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Zero-copy IO and orchestration
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#native-benchmark-snapshot" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -658,6 +669,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#zero-copy-io-and-orchestration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Zero-copy IO and orchestration
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#native-benchmark-snapshot" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -731,7 +753,15 @@ C ABI shared library (<code>kolibribt/_native/libkolibribt_core.so|dylib|dll</co
 </tr>
 <tr>
 <td><code>rust/src/strategy.rs</code></td>
-<td>single-symbol Strategy run: rule strings -&gt; bitsets -&gt; advanced kernel (C ABI, Rust-managed result buffers)</td>
+<td>single-symbol, multi-symbol portfolio and parallel walk-forward orchestration: rule strings -&gt; bitsets -&gt; advanced kernel (C ABI, Rust-managed result buffers)</td>
+</tr>
+<tr>
+<td><code>rust/src/simd.rs</code></td>
+<td>runtime-dispatched AVX2 kernels (rules, metrics, indicators, tick, options marks) with scalar fallbacks</td>
+</tr>
+<tr>
+<td><code>rust/src/io_csv.rs</code>, <code>io_parquet.rs</code>, <code>io_bin.rs</code></td>
+<td>streaming CSV/Parquet/Feather readers and Rust-owned column handles for zero-copy NumPy views</td>
 </tr>
 <tr>
 <td><code>rust/src/rules.rs</code></td>
@@ -774,6 +804,20 @@ as needing explicit array contracts; the numeric kernels were ported manually
 against recorded/golden expected values (the same fixture outputs as the Python
 tests) and verified with the parity tests above. <code>rust-anything analyze</code> output
 can be reproduced with the command in the repo root.</p>
+<h2 id="zero-copy-io-and-orchestration">Zero-copy IO and orchestration<a class="headerlink" href="#zero-copy-io-and-orchestration" title="Permanent link">&para;</a></h2>
+<ul>
+<li><code>kbt_io_open</code> returns an opaque Rust table handle with typed <code>Vec&lt;f64&gt;</code>/<code>Vec&lt;i64&gt;</code>
+  columns; Python wraps each column as a NumPy view whose <code>ctypes</code> base keeps the
+  Rust handle alive (<code>_IoOwner</code>), avoiding the previous packed-buffer + <code>.copy()</code>
+  path.</li>
+<li>CSV parsing streams through <code>BufReader</code> line-by-line instead of loading the whole
+  file into a <code>String</code>; Parquet/Feather readers stream record batches directly into
+  typed column buffers.</li>
+<li><code>kbt_multi_run</code> runs symbols in Rust scoped threads and combines the weighted
+  daily-return portfolio in Rust. <code>kbt_walk_forward_run</code> runs the window loop in
+  Rust with a scoped parallel combo pool, selecting the best combo by rounded
+  objective metric and assembling the combined equity curve in Rust.</li>
+</ul>
 <h2 id="native-benchmark-snapshot">Native benchmark snapshot<a class="headerlink" href="#native-benchmark-snapshot" title="Permanent link">&para;</a></h2>
 <p>Local Debian, Python 3.13, release Rust:</p>
 <ul>
