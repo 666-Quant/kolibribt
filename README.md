@@ -1,7 +1,7 @@
 <div id="top">
 
 <div align="center">
-  <img src="assets/logo.svg" alt="KolibriBT logo" width="720">
+  <img src="assets/banner.png" alt="KolibriBT — event-sparse Rust-first backtesting engine" width="100%">
 </div>
 
 # KolibriBT
@@ -595,7 +595,7 @@ The suite contains 84 pytest tests covering API, parity/reference checks, rules,
 - Limitations and assumptions: [`LIMITATIONS.md`](LIMITATIONS.md)
 - Changelog: [`CHANGELOG.md`](CHANGELOG.md)
 - Examples: [`examples/01_quickstart.py`](examples/01_quickstart.py) through [`examples/07_options.py`](examples/07_options.py)
-- Logo and icon: [`assets/logo.svg`](assets/logo.svg), [`assets/icon.svg`](assets/icon.svg) (PNG: [`assets/logo.png`](assets/logo.png), [`assets/icon.png`](assets/icon.png))
+- Banner and icon: [`assets/banner.png`](assets/banner.png), [`assets/icon.png`](assets/icon.png), [`assets/social-preview.png`](assets/social-preview.png)
 
 ---
 
