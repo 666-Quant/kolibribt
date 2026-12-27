@@ -773,7 +773,11 @@ C ABI shared library (<code>kolibribt/_native/libkolibribt_core.so|dylib|dll</co
 </tr>
 <tr>
 <td><code>rust/src/options.rs</code></td>
-<td>Black-Scholes price/greeks (cancellation-safe OTM/parity), bracketed Newton implied volatility, explicit premium preparation/settlement, expiry payoff, multi-leg options backtester</td>
+<td>Black-Scholes price/greeks (cancellation-safe OTM/parity), bracketed Newton implied volatility, explicit premium preparation/settlement, expiry payoff, adaptive chunk/leg-parallel model premium pricing, multi-leg options backtester</td>
+</tr>
+<tr>
+<td><code>rust/src/report.rs</code></td>
+<td>native SVG polyline/drawdown chart helper for HTML tearsheets</td>
 </tr>
 <tr>
 <td><code>rust/src/bin/kolibri_rs.rs</code></td>
@@ -847,6 +851,10 @@ can be reproduced with the command in the repo root.</p>
   <code>Result.trades()</code>, <code>TickResult.trades()</code> and <code>OptionResult.trades()</code> build
   columnar pandas frames (and fast list rows) directly from result arrays, with
   lazy option-trade row materialisation.</li>
+<li><code>kbt_options_model_prices</code> uses leg-per-thread when legs saturate the cores
+  and event-chunk parallelism with shared <code>t</code>/<code>exp</code> factors for fewer legs;
+  <code>kbt_report_svg_polyline</code> moves SVG point formatting to Rust and tearsheet
+  trade previews only materialise the first 50 rows.</li>
 </ul>
 <h2 id="native-benchmark-snapshot">Native benchmark snapshot<a class="headerlink" href="#native-benchmark-snapshot" title="Permanent link">&para;</a></h2>
 <p>Local Debian, Python 3.13, release Rust:</p>

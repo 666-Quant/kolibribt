@@ -985,6 +985,71 @@ daily-return matrices (<code>kbt_metric_stats_batch</code>,
 Feather accumulation from actual row counts, and trims a redundant NumPy copy
 in <code>io.to_frame</code>. Options BS pricing remains compute-bound; the small explicit
 path is dominated by premium preparation + simulation at the ~5 ms level.</p>
+<p>Sixth pass (measured against commit <code>6924f15</code>, same machine; synthetic timing data):</p>
+<table>
+<thead>
+<tr>
+<th>workload</th>
+<th style="text-align: right;">before</th>
+<th style="text-align: right;">after</th>
+<th style="text-align: right;">speedup</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>options model pricing, 1 leg × 200k events</td>
+<td style="text-align: right;">16.9 ms</td>
+<td style="text-align: right;">8.8 ms</td>
+<td style="text-align: right;"><strong>~1.92× faster</strong></td>
+</tr>
+<tr>
+<td>options model-priced backtest, 1 leg × 200k events</td>
+<td style="text-align: right;">19.1 ms</td>
+<td style="text-align: right;">11.2 ms</td>
+<td style="text-align: right;"><strong>~1.71× faster</strong></td>
+</tr>
+<tr>
+<td>options model-priced 4 legs / explicit 4 legs (200k)</td>
+<td style="text-align: right;">30.9 / 4.94 ms</td>
+<td style="text-align: right;">30.5 / 4.97 ms</td>
+<td style="text-align: right;">~unchanged (4 cores / floor)</td>
+</tr>
+<tr>
+<td><code>Result.trades()</code> 150k trades (list of dicts)</td>
+<td style="text-align: right;">222.2 ms</td>
+<td style="text-align: right;">167.8 ms</td>
+<td style="text-align: right;"><strong>~1.32× faster</strong></td>
+</tr>
+<tr>
+<td><code>TickResult.trades()</code> 100k trades (list of dicts)</td>
+<td style="text-align: right;">194.6 ms</td>
+<td style="text-align: right;">146.4 ms</td>
+<td style="text-align: right;"><strong>~1.33× faster</strong></td>
+</tr>
+<tr>
+<td><code>tearsheet_html</code> with 150k-trade strategy</td>
+<td style="text-align: right;">39.1 ms</td>
+<td style="text-align: right;">1.00 ms</td>
+<td style="text-align: right;"><strong>~39× faster</strong></td>
+</tr>
+<tr>
+<td>SVG equity polyline, 5k daily points</td>
+<td style="text-align: right;">5.28 ms</td>
+<td style="text-align: right;">1.63 ms</td>
+<td style="text-align: right;"><strong>~3.23× faster</strong></td>
+</tr>
+</tbody>
+</table>
+<p>This pass adds <code>rust/src/report.rs</code> (<code>kbt_report_svg_polyline</code> /
+<code>kbt_report_free</code>) and native SVG path in <code>report.py</code>, a trade-preview path
+that renders the first 50 tearsheet rows without building a full DataFrame,
+fixed-schema literal dict row builders for list trade output, and adaptive
+options model pricing: one-leg-per-thread when legs already saturate the cores,
+otherwise split each leg over event chunks with shared <code>t</code>/<code>exp</code> factors
+(1-leg model paths ~1.7–1.9× faster; 4-leg runs remain at the same floor).
+An on-demand raw-premium simulation path was benchmarked and dropped because
+it was slower than the prepared leg-major matrix; options explicit paths stay
+at the prepared Rust implementation.</p>
 
 
 
