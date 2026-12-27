@@ -698,6 +698,69 @@ cargo run --release --manifest-path rust/Cargo.toml --bin kolibri_rs -- bench
 <pre><code class="language-bash">python benchmarks/bench_kernels.py
 </code></pre>
 <p>The multi-symbol/walk-forward native paths are parity-tested against the Python orchestration loop in <code>tests/test_perf_kernels.py</code>.</p>
+<p>Second optimisation pass (measured against commit <code>75665ba</code>, same Debian machine):</p>
+<table>
+<thead>
+<tr>
+<th>workload</th>
+<th style="text-align: right;">before</th>
+<th style="text-align: right;">after</th>
+<th style="text-align: right;">speedup</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>options <code>bs_price</code> 1M points with mixed <code>call</code>/<code>put</code> array right</td>
+<td style="text-align: right;">412 ms</td>
+<td style="text-align: right;">51 ms</td>
+<td style="text-align: right;"><strong>~8.1× faster</strong></td>
+</tr>
+<tr>
+<td><code>prepare_blocks</code> 4M bars</td>
+<td style="text-align: right;">76.2 ms</td>
+<td style="text-align: right;">10.4 ms</td>
+<td style="text-align: right;"><strong>~7.3× faster</strong></td>
+</tr>
+<tr>
+<td><code>metrics.stats()</code> per call</td>
+<td style="text-align: right;">304 µs</td>
+<td style="text-align: right;">58 µs</td>
+<td style="text-align: right;"><strong>~5.2× faster</strong></td>
+</tr>
+<tr>
+<td>dense threshold sweep 100 configs × 1M bars</td>
+<td style="text-align: right;">828 ms</td>
+<td style="text-align: right;">597 ms</td>
+<td style="text-align: right;"><strong>~1.39× faster</strong></td>
+</tr>
+<tr>
+<td>generic grid sweep 36 combos × 200k bars</td>
+<td style="text-align: right;">56.9 ms</td>
+<td style="text-align: right;">43.7 ms</td>
+<td style="text-align: right;">~1.30× faster</td>
+</tr>
+<tr>
+<td>options model-priced backtest 100k bars × 4 legs</td>
+<td style="text-align: right;">27.6 ms</td>
+<td style="text-align: right;">19.2 ms</td>
+<td style="text-align: right;">~1.44× faster</td>
+</tr>
+<tr>
+<td>walk-forward 20 combos × 200k bars</td>
+<td style="text-align: right;">89.4 ms</td>
+<td style="text-align: right;">76.8 ms</td>
+<td style="text-align: right;">~1.16× faster</td>
+</tr>
+</tbody>
+</table>
+<p>This pass adds: Rust right-mask decoding for fixed-width string arrays, Rust
+<code>prepare_blocks</code>, a fused metrics bundle, generic sweep/random-sweep Rust worker
+pool with static rule bitset caching, zero-copy Rust result/sweep arrays,
+zero-copy Arrow single-batch Parquet/Feather columns, byte-streaming CSV parsing,
+in-place rule arithmetic (Cow column views), Rust Chicago trading-day grouping
+(DST/roll-hour parity with pandas), and smaller dense-sweep allocations/copies.
+An OFI AVX2 variant was benchmarked but reverted after it measured slower than
+the scalar parallel kernel.</p>
 
 
 

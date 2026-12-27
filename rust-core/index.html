@@ -760,6 +760,10 @@ C ABI shared library (<code>kolibribt/_native/libkolibribt_core.so|dylib|dll</co
 <td>runtime-dispatched AVX2 kernels (rules, metrics, indicators, tick, options marks) with scalar fallbacks</td>
 </tr>
 <tr>
+<td><code>rust/src/trading.rs</code></td>
+<td>CME/Chicago DST-aware trading-day grouping from epoch-ns timestamps (parity-tested against pandas)</td>
+</tr>
+<tr>
 <td><code>rust/src/io_csv.rs</code>, <code>io_parquet.rs</code>, <code>io_bin.rs</code></td>
 <td>streaming CSV/Parquet/Feather readers and Rust-owned column handles for zero-copy NumPy views</td>
 </tr>
@@ -817,6 +821,12 @@ can be reproduced with the command in the repo root.</p>
   daily-return portfolio in Rust. <code>kbt_walk_forward_run</code> runs the window loop in
   Rust with a scoped parallel combo pool, selecting the best combo by rounded
   objective metric and assembling the combined equity curve in Rust.</li>
+<li><code>kbt_strategy_sweep_run</code> runs generic (non-threshold-template) sweeps in a Rust
+  worker pool with cached static rule bitsets; result, sweep and threshold-sweep
+  buffers are exposed as zero-copy NumPy views owned by a Rust handle.</li>
+<li><code>kbt_prepare_blocks</code>, <code>kbt_metric_stats_bundle</code>, <code>kbt_right_mask_s</code>,
+  <code>kbt_options_model_prices</code> and <code>kbt_trading_day_chicago</code> remove remaining hot
+  Python loops while preserving parity-tested semantics.</li>
 </ul>
 <h2 id="native-benchmark-snapshot">Native benchmark snapshot<a class="headerlink" href="#native-benchmark-snapshot" title="Permanent link">&para;</a></h2>
 <p>Local Debian, Python 3.13, release Rust:</p>
