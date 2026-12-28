@@ -167,3 +167,38 @@ otherwise split each leg over event chunks with shared `t`/`exp` factors
 An on-demand raw-premium simulation path was benchmarked and dropped because
 it was slower than the prepared leg-major matrix; options explicit paths stay
 at the prepared Rust implementation.
+
+
+## Real-data comparison vs vectorbt (2026-12-28)
+
+Same host (Intel i7-5500U, Linux, Python 3.13), real MNQH27-CME 5s feature
+bars, strategy card `2026-12-26-mnq5s-bollinger-mean-reversion`:
+identical entry/exit signals, stop 20 ticks / target 40 ticks, fee 0.94 USD/side,
+slippage 2 ticks, 1 contract, init cash 100k USD. Data loading and signal
+generation are excluded from runtime; engines are warmed up and each timing is
+the median of 3 runs. `vectorbt 1.2.3` (Numba 0.68.1) is run two ways:
+
+- `vectorbt (Numba)` — the same Nautilus-like bar order lifecycle compiled as
+  a Numba `order_func` (same semantics as the legacy desk path).
+- `vectorbt (Python callback)` — the legacy `bar_sim.py` path with
+  `use_numba=False` (pure-Python callback per bar).
+
+| Slice | Engine | Trades | Runtime | Speedup vs KolibriBT |
+|---|---|---:|---:|---:|
+| 20,000 bars | **KolibriBT `from_signals` (Rust core)** | 139 | **0.46 ms** | **1×** |
+| 20,000 bars | vectorbt 1.2.3 (Numba order_func) | 140 | 24.9 ms | 54× slower |
+| 20,000 bars | vectorbt 1.2.3 (Python callback) | 140 | 1,957 ms | 4,244× slower |
+| **304,024 bars (full)** | **KolibriBT `from_signals` (Rust core)** | **5,076** | **2.97 ms** | **1×** |
+| **304,024 bars (full)** | vectorbt 1.2.3 (Numba order_func) | 5,317 | 250 ms | **84× slower** |
+| **304,024 bars (full)** | vectorbt 1.2.3 (Python callback) | 5,317 | 26,534 ms | **8,938× slower** |
+
+- KolibriBT `from_signals` matches the standalone pure-Python `bar_sim.py`
+  replica bit-for-bit on the 20k slice (139 trades, PnL 1657.39 USD); the
+  vectorbt 1.2.3 flexible-order path produced slightly different trade records
+  under the same signals (140 trades at 20k, 5317 at full), while both vectorbt
+  modes agree with each other exactly.
+- The workload includes signal-bit preparation and 304,024 bars per run; the
+  full-sample KolibriBT median is **2.97 ms** (~102M bars/s), dominated by the
+  native bitset state machine rather than Python per-bar callbacks.
+- Reproduce from the desk repo with the optional vectorbt environment:
+  `PYTHONPATH=<vectorbt site-packages> python3 tools/compare_kolibribt_vbt.py --bars 304024 --vbt-mode both`.
