@@ -20,9 +20,17 @@ from . import indicators
 from .rules import CompiledExpression, RuleError, compile_expression
 from ._adv import simulate_advanced
 from .strategy import Strategy, Result, SweepResult, WalkForwardResult, from_signals
-from . import metrics, validation, io, report, plotting, market_calendar
-from .market_calendar import is_us_market_holiday, is_us_trading_day, us_market_holidays
-from .io import load_depth, load_scid, load_scid_ticks
+from . import metrics, validation, io, report, plotting, market_calendar, continuous
+from .market_calendar import (
+    cme_early_closes,
+    cme_holiday_schedule,
+    cme_session_close_ct,
+    is_us_market_holiday,
+    is_us_trading_day,
+    us_market_holidays,
+)
+from .io import load_arrow_chunks, load_depth, load_scid, load_scid_ticks
+from .continuous import load_scid_continuous, stitch_contracts
 from . import tick as tick
 from . import options as options
 from .tick import (
@@ -75,7 +83,7 @@ from .options import (
     simulate_options,
 )
 
-__version__ = "0.16.0"
+__version__ = "0.17.0"
 __all__ = [
     "prepare_signals",
     "simulate",
@@ -112,6 +120,12 @@ __all__ = [
     "us_market_holidays",
     "is_us_market_holiday",
     "is_us_trading_day",
+    "cme_holiday_schedule",
+    "cme_early_closes",
+    "cme_session_close_ct",
+    "continuous",
+    "stitch_contracts",
+    "load_scid_continuous",
     "tick",
     "options",
     "simulate_ticks",
@@ -133,6 +147,7 @@ __all__ = [
     "load_scid",
     "load_scid_ticks",
     "load_depth",
+    "load_arrow_chunks",
     "TickResult",
     "OptionLeg",
     "OptionResult",

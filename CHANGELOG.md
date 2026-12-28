@@ -1,3 +1,26 @@
+## 0.17.0
+- **Continuous futures stitching**: `kbt.stitch_contracts` /
+  `kbt.io.load_scid_continuous` stitch ordered contract frames sliced by CME
+  trading-day roll dates with `ratio`, `difference` or `none` back-adjustment;
+  validates monotonic timestamps, non-empty active ranges and aligned columns.
+- **CME product-group half-day calendar**: `cme_holiday_schedule`,
+  `cme_early_closes`, `cme_session_close_ct` (equity index, rates, energy,
+  metals, FX, grains, livestock) cover full holidays, early halts, Good Friday
+  short sessions and early closes (day after Thanksgiving / Christmas Eve).
+- **Financing, borrow and margin overlay**: `Strategy.accounting(...)` applies
+  annual financing on excess gross leverage, short borrow cost and optional
+  initial/maintenance margin checks with deterministic margin-call liquidation
+  and flattened equity afterwards; default-off paths stay bit-identical.
+- **CSV parity & structural validation**: Rust CSV reader now fails closed on
+  ragged-too-long rows, unterminated quotes, duplicate/empty headers and
+  invalid UTF-8, pads missing trailing fields with NaN like pandas, and handles
+  UTF-8 BOM/escaped quotes.
+- **Zero-copy multi-batch Arrow**: `kbt.io.load_arrow_chunks` /
+  `kbt_io_open_chunks` keep native Parquet/Feather record batches as separate
+  zero-copy NumPy views instead of concatenating them into one copied column.
+- Tests: 98 passed / 3 skipped without optional real-data env; docs/limits
+  updated.
+
 ## 0.16.0
 - **Raw Sierra `.scid` tick-event loader**: `kbt.io.load_scid_ticks(path,
   start=0, limit=None, columns=None)` / `kbt_scid_ticks_to_table` exposes one

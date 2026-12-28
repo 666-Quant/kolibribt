@@ -19,8 +19,10 @@ from . import _rust
 __all__ = [
     "load_csv",
     "load_parquet",
+    "load_arrow_chunks",
     "load_scid",
     "load_scid_ticks",
+    "load_scid_continuous",
     "load_depth",
     "to_frame",
     "trading_day_arrays",
@@ -140,6 +142,45 @@ def load_parquet(path: str | Path, *, columns: Iterable[str] | None = None) -> d
     return to_frame(raw)
 
 
+def load_arrow_chunks(
+    path: str | Path,
+    *,
+    format: str | None = None,
+    columns: Iterable[str] | None = None,
+) -> list[dict[str, np.ndarray]]:
+    """Load Arrow IPC/Feather/Parquet columns as zero-copy per-batch chunks.
+
+    Unlike :func:`load_parquet` (which returns one contiguous NumPy column per
+    field and therefore must concatenate multi-batch Arrow files), this keeps
+    each Arrow record batch as a separate zero-copy NumPy view. Returns a list
+    of chunk frames (one dict per chunk) aligned across columns; arrays do not
+    own their data and stay alive through the Rust table owner.
+    """
+    p = Path(path)
+    fmt = (format or p.suffix.lstrip(".")).lower()
+    if fmt not in ("parquet", "pq", "arrow", "feather", "ipc"):
+        raise ValueError(f"unsupported chunked Arrow format: {fmt!r}")
+    if not _use_rust_io() or not hasattr(_rust, "io_table_to_chunks"):
+        raise RuntimeError("Rust chunked Arrow reader unavailable")
+    raw = _rust.io_table_to_chunks(str(p), fmt, columns=None if columns is None else list(columns))
+    if not raw:
+        return []
+    names = list(raw.keys())
+    counts = {len(raw[k]) for k in names}
+    if len(counts) != 1:
+        raise ValueError("Arrow chunk columns have inconsistent chunk counts")
+    n_chunks = counts.pop()
+    frames: list[dict[str, np.ndarray]] = []
+    for k in range(n_chunks):
+        frame: dict[str, np.ndarray] = {}
+        for name in names:
+            arr = raw[name][k]
+            key = "ts_event" if name.lower() in _TS_NAMES else name
+            frame[key] = arr if key == "ts_event" else np.asarray(arr, dtype=np.float64)
+        frames.append(frame)
+    return frames
+
+
 def _parse_timeframe_ns(timeframe: Any) -> int:
     if isinstance(timeframe, (int, np.integer)):
         tf = int(timeframe)
@@ -210,6 +251,24 @@ def load_scid_ticks(
     if "ts_event" not in out:
         raise ValueError("Rust scid tick loader returned no timestamps")
     return out
+
+
+def load_scid_continuous(
+    paths: Iterable[str | Path],
+    roll_dates: Iterable[Any],
+    *,
+    timeframe: str | int = "1s",
+    roll_hour: int = 17,
+    adjust: str = "ratio",
+    roll_ref: str = "open",
+) -> dict[str, np.ndarray]:
+    """Load ordered `.scid` contracts and return a stitched continuous frame."""
+    from .continuous import load_scid_continuous as _impl
+
+    return _impl(
+        list(paths), list(roll_dates), timeframe=timeframe, roll_hour=roll_hour,
+        adjust=adjust, roll_ref=roll_ref,
+    )
 
 
 def load_depth(

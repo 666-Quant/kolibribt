@@ -17,8 +17,11 @@ correctly.
   and sizing modes are supported in the advanced kernel, but execution is still
   bar-based: no queue position, partial bar fills, tick-by-tick stop movement,
   exchange rejections, or order-book impact.
-- Fees/slippage are scalar fraction/per-side/ticks assumptions. Financing,
-  borrow, margin/liquidation, currency conversion and taxes are not modelled.
+- Fees/slippage are scalar fraction/per-side/ticks assumptions.
+  `Strategy.accounting(...)` adds optional daily financing on excess gross
+  leverage, short-borrow cost and initial/maintenance margin checks with
+  deterministic margin-call liquidation. Currency conversion and taxes are not
+  modelled.
 - `price_multiplier` scales prices only; it is not a full contract
   specification (tick value, margin, calendar spreads, rolls).
 
@@ -27,8 +30,9 @@ correctly.
 - `run({"A": data_a, "B": data_b}, ...)` and multi-symbol `sweep`/`walk_forward`
   combine per-symbol daily returns with configured constant weights. Optional
   `Strategy.rebalance_cost(frac=.../bps=...)` charges one-way turnover cost on
-  drifted weights at the daily rebalance, but shared cash, margin, position
-  limits, cross-symbol netting and financing are still not modelled.
+  drifted weights at the daily rebalance; `Strategy.accounting(...)` adds a
+  daily financing/borrow and margin-call liquidation overlay. Shared cash,
+  position limits and cross-symbol netting are still not modelled.
 - Calendars with different trading days are aligned to the ordered union of
   `day_labels`; missing symbol days contribute zero return (equity is carried
   forward). Equal calendars take the native Rust same-calendar fast path.
@@ -74,19 +78,26 @@ correctly.
 
 ## Data and IO
 
-- Rust readers cover CSV, Parquet, Feather, native Sierra `.scid` (bar
-  aggregation) and `.depth` (book snapshot replay) with column projection and
-  zero-copy single-batch Arrow columns. Multi-batch Arrow files are concatenated
-  into contiguous NumPy columns (a copy is unavoidable for a single contiguous
-  view).
+- Rust readers cover CSV, Parquet, Feather, native Sierra `.scid` (bar/tick)
+  and `.depth` (book snapshot replay) with column projection and zero-copy
+  single-batch Arrow columns. Multi-batch Arrow files can be read zero-copy as
+  native chunks via `load_arrow_chunks`; `load_parquet`/`load_feather` still
+  concatenate into one contiguous NumPy array (a copy is unavoidable for a
+  single contiguous view).
+- `stitch_contracts` / `load_scid_continuous` provide explicit roll-date
+  continuous stitching with ratio/difference back-adjustment; automatic
+  volume/open-interest roll detection and calendar spreads are not modelled.
 - Trading-day grouping auto-detects `America/Chicago` CME-style roll hours with
   DST handling; other timezones and pre-2007 timestamps fall back to pandas.
   `us_market_holidays`/`is_us_trading_day` cover regular full-day US market
-  holidays, but product-specific CME early closes, half-days and intraday
-  session breaks are not a full exchange-calendar model.
-- CSV parsing skips malformed/unusable columns by marking them bad, while
-  pandas may raise different errors; use one loader consistently when exact
-  error parity matters.
+  holidays and `cme_holiday_schedule`/`cme_early_closes` cover CME product-group
+  early closes/halts using the published 2026 pattern; intraday session breaks
+  are not a live exchange feed.
+- CSV parsing is fail-closed on structural errors (too many fields, ragged
+  extra fields, unterminated quotes, duplicate/empty headers), pads missing
+  trailing fields with NaN like pandas, and drops mixed-type columns like
+  pandas object inference; exact exception messages differ and pandas'
+  extra-field index-shift behavior is not emulated (Rust rejects it).
 
 ## Rule DSL and API
 

@@ -241,6 +241,15 @@ def _configure(lib: ctypes.CDLL) -> None:
         if hasattr(lib, "kbt_io_open_proj"):
             lib.kbt_io_open_proj.argtypes = [ctypes.c_char_p, ctypes.c_int, vp, vp, sz]
             lib.kbt_io_open_proj.restype = vp
+        if hasattr(lib, "kbt_io_open_chunks"):
+            lib.kbt_io_open_chunks.argtypes = [ctypes.c_char_p, ctypes.c_int, vp, vp, sz]
+            lib.kbt_io_open_chunks.restype = vp
+            lib.kbt_io_col_chunk_count.argtypes = [vp, sz]
+            lib.kbt_io_col_chunk_count.restype = sz
+            lib.kbt_io_col_chunk_ptr.argtypes = [vp, sz, sz]
+            lib.kbt_io_col_chunk_ptr.restype = vp
+            lib.kbt_io_col_chunk_len.argtypes = [vp, sz, sz]
+            lib.kbt_io_col_chunk_len.restype = sz
 
     if hasattr(lib, "kbt_prepare_blocks"):
         lib.kbt_prepare_blocks.argtypes = [vp, vp, sz, sz, vp, vp]
@@ -2722,6 +2731,63 @@ def depth_to_arrays(
     if not handle:
         raise ValueError(f"Rust native depth read failed: {path}")
     return _table_handle_to_arrays(lib, handle)
+
+
+def io_table_to_chunks(path: str, fmt: str, columns=None):
+    """Read CSV/Parquet/Feather into per-chunk zero-copy NumPy views.
+
+    Multi-batch Arrow files keep their native chunks (no concatenation copy);
+    returns ``{column: [array, ...]}`` with int64 timestamp columns and float64
+    numeric columns. Falls back to a single contiguous chunk when a column
+    needs type/null conversion.
+    """
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_io_open_chunks") or fmt not in _FMT_CODE:
+        raise RuntimeError("Rust chunked Arrow reader unavailable (rebuild rust core)")
+    if not getattr(lib, "_kbt_chunks_cfg", False):
+        lib.kbt_io_open_chunks.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t]
+        lib.kbt_io_open_chunks.restype = ctypes.c_void_p
+        lib.kbt_io_col_chunk_count.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        lib.kbt_io_col_chunk_count.restype = ctypes.c_size_t
+        lib.kbt_io_col_chunk_ptr.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t]
+        lib.kbt_io_col_chunk_ptr.restype = ctypes.c_void_p
+        lib.kbt_io_col_chunk_len.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t]
+        lib.kbt_io_col_chunk_len.restype = ctypes.c_size_t
+        lib._kbt_chunks_cfg = True
+    want = None if columns is None else list(dict.fromkeys(str(c) for c in columns))
+    if want is not None and len(want) > 0:
+        enc = [w.encode("utf-8") for w in want]
+        names_arr = (ctypes.c_char_p * len(enc))(*enc)
+        lens_arr = (ctypes.c_size_t * len(enc))(*[len(e) for e in enc])
+        names_ptr = ctypes.cast(names_arr, ctypes.c_void_p)
+        lens_ptr = ctypes.cast(lens_arr, ctypes.c_void_p)
+        n_names = len(enc)
+    else:
+        names_ptr = lens_ptr = 0
+        n_names = 0
+    handle = lib.kbt_io_open_chunks(str(path).encode("utf-8"), _FMT_CODE[fmt], names_ptr, lens_ptr, n_names)
+    if not handle:
+        raise ValueError(f"Rust binary {fmt} read failed")
+    owner = _IoOwner(lib, handle)
+    out: dict[str, list[np.ndarray]] = {}
+    ncols = int(lib.kbt_io_table_ncols(handle))
+    for ci in range(ncols):
+        np_ptr = lib.kbt_io_col_name_ptr(handle, ci)
+        np_len = int(lib.kbt_io_col_name_len(handle, ci))
+        name = ctypes.string_at(np_ptr, np_len).decode("utf-8")
+        ctype = int(lib.kbt_io_col_type(handle, ci))
+        dtype = np.int64 if ctype == 1 else np.float64
+        nchunks = int(lib.kbt_io_col_chunk_count(handle, ci))
+        chunks: list[np.ndarray] = []
+        for k in range(nchunks):
+            n = int(lib.kbt_io_col_chunk_len(handle, ci, k))
+            ptr = int(lib.kbt_io_col_chunk_ptr(handle, ci, k) or 0)
+            if n == 0 or not ptr:
+                chunks.append(np.empty(0, dtype=dtype))
+            else:
+                chunks.append(_owned_view(ptr, n, dtype, owner))
+        out[name] = chunks
+    return out
 
 
 def io_table_to_arrays(path: str, fmt: str, columns=None):

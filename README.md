@@ -19,7 +19,7 @@ Built to sweep **10,000 parameter sets over 4,000,000 one-second bars** with a n
 [![PyPI](https://img.shields.io/pypi/v/kolibribt?style=flat-square&color=4fb3a5)](https://pypi.org/project/kolibribt/)
 [![License](https://img.shields.io/badge/License-MIT-4fb3a5?style=flat-square)](LICENSE)
 
-**Current version:** 0.16.0 — the Rust core is the only execution backend. The legacy numba JIT backend and dependency were removed; the pure-Python reference simulator remains for parity tests.
+**Current version:** 0.17.0 — the Rust core is the only execution backend. The legacy numba JIT backend and dependency were removed; the pure-Python reference simulator remains for parity tests.
 
 </div>
 
@@ -122,7 +122,7 @@ The native library is mandatory; if it is missing, KolibriBT raises an error ask
 
 ### PyPI status
 
-The next release target is **0.16.0** with Linux, Windows and macOS wheels plus an sdist (PyPI trusted-publisher setup is still required for PyPI publication; see `docs/publishing.md`).
+The next release target is **0.17.0** with Linux, Windows and macOS wheels plus an sdist (PyPI trusted-publisher setup is still required for PyPI publication; see `docs/publishing.md`).
 Release publishing uses PyPI Trusted Publishing and is documented in
 [`docs/publishing.md`](docs/publishing.md).
 
@@ -556,7 +556,7 @@ python -m pytest tests -q --no-header
 cargo test --release --manifest-path rust/Cargo.toml
 ```
 
-The suite contains 91 pytest tests locally (93 with optional real-data env; 3 external-file tests skip without env) covering API, parity/reference checks, rules, metrics/validation, tick/L2, options/chains/vol surfaces, Rust tick/options parity, IO projection/parallel CSV/multi-batch Feather, native Sierra `.scid`/ticks/`.depth`, report rendering, multi-symbol calendar alignment/rebalancing cost/walk-forward, randomized property tests and golden Strategy/sweep snapshots. Optional real-data tests run when `KOLIBRIBT_REAL_SCID` / `KOLIBRIBT_REAL_CME_*` point to matching local files (see `docs/real_data_validation.md`). GitHub Actions (`.github/workflows/ci.yml`) runs the Rust build, Rust tests, pytest and wheel/sdist build on Linux, macOS and Windows with Python 3.10–3.13.
+The suite contains 98 pytest tests locally (100 with optional real-data env; 3 external-file tests skip without env) covering API, parity/reference checks, rules, metrics/validation, tick/L2, options/chains/vol surfaces, continuous contract stitching, CME product half-day calendar, financing/margin accounting overlay, CSV error parity, zero-copy multi-batch Arrow chunks, Rust tick/options parity, IO projection/parallel CSV, native Sierra `.scid`/ticks/`.depth`, report rendering, multi-symbol calendar alignment/rebalancing cost/walk-forward, randomized property tests and golden Strategy/sweep snapshots. Optional real-data tests run when `KOLIBRIBT_REAL_SCID` / `KOLIBRIBT_REAL_CME_*` point to matching local files (see `docs/real_data_validation.md`). GitHub Actions (`.github/workflows/ci.yml`) runs the Rust build, Rust tests, pytest and wheel/sdist build on Linux, macOS and Windows with Python 3.10–3.13.
 
 ---
 
@@ -571,12 +571,14 @@ The suite contains 91 pytest tests locally (93 with optional real-data env; 3 ex
 - [x] Black-Scholes price/greeks/implied vol + multi-leg options backtester
 - [x] Rust CSV/Parquet/Feather IO and binary table transport
 - [x] Native Sierra `.scid` bar + raw tick-event loader and `.depth` L2 snapshot loader (`kbt.io.load_scid` / `load_scid_ticks` / `load_depth`)
+- [x] Continuous contract stitching/back-adjustment, CME product half-day calendar, financing/borrow/margin accounting overlay
+- [x] Zero-copy multi-batch Arrow chunk loader (`kbt.io.load_arrow_chunks`) + CSV structural fail-closed parity
 - [x] Option chain parsing/lookup, Lee-Ready trade side, polynomial vol smile + multi-expiry surface calibration, multi-symbol rebalance cost
 - [x] Real CME Globex ESZ5 L2 + options validation (`docs/real_data_validation.md`)
 - [x] HTML tearsheet (SVG), optional matplotlib plotting
-- [x] 91+ pytest tests + Rust unit tests; GitHub Actions CI, quality gate and release workflow
+- [x] 98+ pytest tests + Rust unit tests; GitHub Actions CI, quality gate and release workflow
 - [x] 0.14.0 wheel/sdist build, clean-venv wheel smoke tests, mkdocs docs site
-- [ ] PyPI 0.16.0 publication (trusted publisher setup) and GitHub Release assets
+- [ ] PyPI 0.17.0 publication (trusted publisher setup) and GitHub Release assets
 - [x] version-sync test across package, Rust crate, lockfile and changelog
 - [x] real-SCID + CME real-data harnesses, property/fuzz tests, clippy/fmt/coverage CI quality gate
 - [x] documented limitations/assumptions (`LIMITATIONS.md`)

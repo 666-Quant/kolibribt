@@ -146,3 +146,52 @@ def test_multi_symbol_rebalance_cost():
     # day 1: rp=0, drift=[0.55,0.45], turnover=0.05, cost=0.0005 -> r=-0.0005
     np.testing.assert_allclose(eq, [1.0, 0.9995], rtol=0, atol=1e-12)
     base.rebalance_cost(bps=0.0)
+
+
+def test_accounting_financing_and_margin_overlay():
+    # Single-symbol: financing on excess gross leverage reduces equity.
+    days = [5, 6, 7, 8, 9]
+    ts = np.array([int(datetime(2026, 1, d, 18, 0, tzinfo=timezone.utc).timestamp() * 1e9) for d in days], dtype=np.int64)
+    close = np.array([100.0, 101.0, 102.0, 103.0, 104.0])
+    frame = {"ts_event": ts, "open": close, "high": close + 0.5, "low": close - 0.5, "close": close}
+    st = kbt.Strategy.create("acct").long_entry("close > 0").long_exit("close < 0")
+    base = st.run(frame)
+    st.accounting(annual_financing_rate=0.25, gross_exposure=2.0)
+    paid = st.run(frame)
+    assert paid.day_eq[-1] < base.day_eq[-1]
+    assert "accounting" in paid.extra and paid.extra["accounting"]["margin_call_days"] == []
+    # Zero-cost accounting defaults preserve the baseline exactly.
+    st0 = kbt.Strategy.create("acct0").long_entry("close > 0").long_exit("close < 0").accounting()
+    np.testing.assert_array_equal(st0.run(frame).day_eq, base.day_eq)
+
+    # Margin liquidation: a steep loss hits maintenance margin; later days freeze.
+    falling = np.array([100.0, 95.0, 90.0, 85.0, 80.0])
+    frame2 = {"ts_event": ts, "open": falling, "high": falling + 0.5, "low": falling - 0.5, "close": falling}
+    stm = kbt.Strategy.create("margin").long_entry("close > 0").long_exit("close < 0").initial_cash(100.0)
+    stm.accounting(maintenance_margin_pct=0.99)
+    rm = stm.run(frame2)
+    info = rm.extra["accounting"]
+    assert info["margin_call_days"] and info["margin_call_days"][0] >= 1
+    call_day = info["margin_call_days"][0]
+    assert np.all(rm.day_eq[call_day:] == rm.day_eq[call_day])
+    with pytest.raises(ValueError):
+        stm.accounting(maintenance_margin_pct=1.0)
+    with pytest.raises(ValueError):
+        stm.accounting(annual_financing_rate=-0.1)
+
+    # Multi-symbol: short borrow + gross financing depend on weights.
+    a = _frame([5, 6, 7, 8], seed=21)
+    b = _frame([5, 6, 7, 8], seed=22)
+    mst = _strategy()
+    w = {"A": 1.5, "B": -0.5}
+    free = mst.run({"A": a, "B": b}, params={"thr": 1.0}, weights=w)
+    mst.accounting(annual_financing_rate=0.2, short_borrow_rate=0.1)
+    paid_m = mst.run({"A": a, "B": b}, params={"thr": 1.0}, weights=w)
+    assert paid_m.day_eq[-1] < free.day_eq[-1]
+    assert paid_m.extra["accounting"]["annual_financing_rate"] == pytest.approx(0.2)
+    # Sweep uses the same overlay (native path disabled when accounting active).
+    sw = mst.sweep({"A": a, "B": b}, {"thr": [1.0, 2.0]}, weights=w, workers=2).results
+    assert len(sw) == 2
+    for r in sw:
+        manual = mst.run({"A": a, "B": b}, params=r.params, weights=w)
+        np.testing.assert_allclose(r.day_eq, manual.day_eq, rtol=0, atol=1e-12)

@@ -98,6 +98,10 @@ pub enum ColData {
     I64(Vec<i64>),
     ArrowF64(ArrayRef),
     ArrowI64(ArrayRef),
+    /// Zero-copy multi-batch Arrow chunks (lifetime of underlying Arrow buffers
+    /// is kept alive by the table handle).
+    ArrowF64Chunks(Vec<ArrayRef>),
+    ArrowI64Chunks(Vec<ArrayRef>),
 }
 
 pub struct IoTable {
@@ -127,6 +131,9 @@ impl ColData {
             ColData::F64(v) => v.len(),
             ColData::I64(v) => v.len(),
             ColData::ArrowF64(a) | ColData::ArrowI64(a) => a.len(),
+            ColData::ArrowF64Chunks(v) | ColData::ArrowI64Chunks(v) => {
+                v.iter().map(|a| a.len()).sum()
+            }
         }
     }
     pub fn is_empty(&self) -> bool {
@@ -168,6 +175,91 @@ impl ColData {
                 .downcast_ref::<Int64Array>()
                 .map(|x| x.values().as_ptr() as *mut std::ffi::c_void)
                 .unwrap_or(std::ptr::null_mut()),
+            _ => std::ptr::null_mut(),
+        }
+    }
+    /// Number of zero-copy chunks exposed for this column.
+    pub fn chunk_count(&self) -> usize {
+        match self {
+            ColData::F64(_) | ColData::I64(_) => 1,
+            ColData::ArrowF64(_) | ColData::ArrowI64(_) => 1,
+            ColData::ArrowF64Chunks(v) | ColData::ArrowI64Chunks(v) => v.len(),
+        }
+    }
+    pub fn chunk_ptr(&self, k: usize) -> *mut std::ffi::c_void {
+        match self {
+            ColData::F64(v) => {
+                if k == 0 {
+                    v.as_ptr() as *mut std::ffi::c_void
+                } else {
+                    std::ptr::null_mut()
+                }
+            }
+            ColData::I64(v) => {
+                if k == 0 {
+                    v.as_ptr() as *mut std::ffi::c_void
+                } else {
+                    std::ptr::null_mut()
+                }
+            }
+            ColData::ArrowF64(a) => {
+                if k == 0 {
+                    a.as_any()
+                        .downcast_ref::<Float64Array>()
+                        .map(|x| x.values().as_ptr() as *mut std::ffi::c_void)
+                        .unwrap_or(std::ptr::null_mut())
+                } else {
+                    std::ptr::null_mut()
+                }
+            }
+            ColData::ArrowI64(a) => {
+                if k == 0 {
+                    a.as_any()
+                        .downcast_ref::<Int64Array>()
+                        .map(|x| x.values().as_ptr() as *mut std::ffi::c_void)
+                        .unwrap_or(std::ptr::null_mut())
+                } else {
+                    std::ptr::null_mut()
+                }
+            }
+            ColData::ArrowF64Chunks(v) => v
+                .get(k)
+                .and_then(|a| a.as_any().downcast_ref::<Float64Array>())
+                .map(|x| x.values().as_ptr() as *mut std::ffi::c_void)
+                .unwrap_or(std::ptr::null_mut()),
+            ColData::ArrowI64Chunks(v) => v
+                .get(k)
+                .and_then(|a| a.as_any().downcast_ref::<Int64Array>())
+                .map(|x| x.values().as_ptr() as *mut std::ffi::c_void)
+                .unwrap_or(std::ptr::null_mut()),
+        }
+    }
+    pub fn chunk_len(&self, k: usize) -> usize {
+        match self {
+            ColData::F64(v) => {
+                if k == 0 {
+                    v.len()
+                } else {
+                    0
+                }
+            }
+            ColData::I64(v) => {
+                if k == 0 {
+                    v.len()
+                } else {
+                    0
+                }
+            }
+            ColData::ArrowF64(a) | ColData::ArrowI64(a) => {
+                if k == 0 {
+                    a.len()
+                } else {
+                    0
+                }
+            }
+            ColData::ArrowF64Chunks(v) | ColData::ArrowI64Chunks(v) => {
+                v.get(k).map(|a| a.len()).unwrap_or(0)
+            }
         }
     }
 }
@@ -180,6 +272,24 @@ pub fn table_to_bin(tbl: &IoTable) -> Vec<u8> {
             ColData::I64(v) => bt.add_i64(name, v),
             ColData::ArrowF64(_) => bt.add_f64(name, data.as_f64()),
             ColData::ArrowI64(_) => bt.add_i64(name, data.as_i64()),
+            ColData::ArrowF64Chunks(chunks) => {
+                let mut all: Vec<f64> = Vec::with_capacity(data.len());
+                for a in chunks {
+                    if let Some(x) = a.as_any().downcast_ref::<Float64Array>() {
+                        all.extend_from_slice(x.values());
+                    }
+                }
+                bt.add_f64(name, &all);
+            }
+            ColData::ArrowI64Chunks(chunks) => {
+                let mut all: Vec<i64> = Vec::with_capacity(data.len());
+                for a in chunks {
+                    if let Some(x) = a.as_any().downcast_ref::<Int64Array>() {
+                        all.extend_from_slice(x.values());
+                    }
+                }
+                bt.add_i64(name, &all);
+            }
         }
     }
     bt.finish()
@@ -288,9 +398,90 @@ pub unsafe extern "C" fn kbt_io_col_type(h: *const IoTable, i: usize) -> i32 {
         return -1;
     }
     match t.cols[i].1 {
-        ColData::F64(_) | ColData::ArrowF64(_) => 0,
-        ColData::I64(_) | ColData::ArrowI64(_) => 1,
+        ColData::F64(_) | ColData::ArrowF64(_) | ColData::ArrowF64Chunks(_) => 0,
+        ColData::I64(_) | ColData::ArrowI64(_) | ColData::ArrowI64Chunks(_) => 1,
     }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_io_col_chunk_count(h: *const IoTable, i: usize) -> usize {
+    if h.is_null() {
+        return 0;
+    }
+    let t = &*h;
+    t.cols.get(i).map(|(_, d)| d.chunk_count()).unwrap_or(0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_io_col_chunk_ptr(
+    h: *const IoTable,
+    i: usize,
+    k: usize,
+) -> *mut std::ffi::c_void {
+    if h.is_null() {
+        return std::ptr::null_mut();
+    }
+    let t = &*h;
+    t.cols
+        .get(i)
+        .map(|(_, d)| d.chunk_ptr(k))
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kbt_io_col_chunk_len(h: *const IoTable, i: usize, k: usize) -> usize {
+    if h.is_null() {
+        return 0;
+    }
+    let t = &*h;
+    t.cols.get(i).map(|(_, d)| d.chunk_len(k)).unwrap_or(0)
+}
+
+/// Open with column projection while preserving multi-batch Arrow chunks
+/// zero-copy (use `kbt_io_col_chunk_count/ptr/len` to read chunks).
+#[no_mangle]
+pub unsafe extern "C" fn kbt_io_open_chunks(
+    path: *const c_char,
+    fmt: i32,
+    names: *const *const u8,
+    lens: *const usize,
+    n_names: usize,
+) -> *mut IoTable {
+    let Some(p) = cpath(path) else {
+        return std::ptr::null_mut();
+    };
+    let wanted = if n_names == 0 {
+        None
+    } else {
+        writable_wanted_from_c(names, lens, n_names)
+    };
+    match crate::io_parquet::read_arrow_chunks(p, fmt, wanted.as_deref()) {
+        Ok(t) => Box::into_raw(Box::new(t)),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+unsafe fn writable_wanted_from_c(
+    names: *const *const u8,
+    lens: *const usize,
+    n_names: usize,
+) -> Option<Vec<String>> {
+    if names.is_null() || lens.is_null() {
+        return None;
+    }
+    let nptrs = std::slice::from_raw_parts(names, n_names);
+    let nlens = std::slice::from_raw_parts(lens, n_names);
+    let mut wanted = Vec::with_capacity(n_names);
+    for i in 0..n_names {
+        if nptrs[i].is_null() {
+            continue;
+        }
+        let raw = std::slice::from_raw_parts(nptrs[i], nlens[i]);
+        if let Ok(s) = std::str::from_utf8(raw) {
+            wanted.push(s.to_string());
+        }
+    }
+    Some(wanted)
 }
 
 #[no_mangle]

@@ -50,3 +50,37 @@ def test_us_market_holidays_rules():
         kbt.is_us_market_holiday("not-a-date")
     with pytest.raises(TypeError):
         kbt.is_us_trading_day(123)
+
+
+def test_cme_product_half_day_schedule():
+    eq = kbt.cme_holiday_schedule(2026, "equity_index")
+    assert eq["2026-01-01"]["status"] == "closed"
+    assert eq["2026-01-19"] == {"status": "early_halt", "close_ct": "12:00", "label": "Martin Luther King Jr. Day"}
+    assert eq["2026-02-16"]["close_ct"] == "12:00"
+    assert eq["2026-04-03"] == {"status": "short_session", "close_ct": "08:15", "label": "Good Friday"}
+    assert eq["2026-05-25"]["close_ct"] == "12:00"
+    assert eq["2026-06-19"]["close_ct"] == "12:00"
+    assert eq["2026-07-03"]["close_ct"] == "12:00"  # Independence observed (Jul 4 Sat)
+    assert eq["2026-09-07"]["close_ct"] == "12:00"
+    assert eq["2026-11-26"]["close_ct"] == "12:00"
+    assert eq["2026-11-27"] == {"status": "early_close", "close_ct": "12:15", "label": "Day after Thanksgiving"}
+    assert eq["2026-12-24"]["close_ct"] == "12:15"
+    assert eq["2026-12-25"]["status"] == "closed"
+    assert "2026-12-31" not in eq  # normal close
+    early = kbt.cme_early_closes(2026, "equity_index")
+    assert early["2026-12-24"] == "12:15" and "2026-01-01" not in early
+    assert kbt.cme_session_close_ct("2026-12-24", "equity_index") == "12:15"
+    assert kbt.cme_session_close_ct("2026-12-25", "equity_index") == "closed"
+    assert kbt.cme_session_close_ct("2026-12-31", "equity_index") is None
+
+    # Product-group differences: energy early close differs from equity index.
+    en = kbt.cme_holiday_schedule(2026, "energy")
+    assert en["2026-12-24"]["close_ct"] == "12:45"
+    assert en["2026-11-27"]["close_ct"] == "13:45"
+    assert en["2026-04-03"]["status"] == "closed"
+    gr = kbt.cme_holiday_schedule(2026, "grains")
+    assert gr["2026-12-24"]["close_ct"] == "12:05"
+    with pytest.raises(ValueError):
+        kbt.cme_holiday_schedule(2026, "unknown_product")
+    with pytest.raises(ValueError):
+        kbt.cme_holiday_schedule(1800)

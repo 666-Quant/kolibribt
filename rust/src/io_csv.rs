@@ -5,21 +5,41 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::raw::c_char;
 
-fn split_csv_line(line: &str) -> Vec<String> {
+fn split_csv_line(line: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut in_q = false;
-    for ch in line.trim_end_matches(['\r', '\n']).chars() {
+    let mut chars = line.trim_end_matches(['\r', '\n']).chars().peekable();
+    while let Some(ch) = chars.next() {
         match ch {
-            '"' => in_q = !in_q,
+            '"' => {
+                if in_q {
+                    if chars.peek() == Some(&'"') {
+                        cur.push('"');
+                        chars.next();
+                    } else {
+                        in_q = false;
+                    }
+                } else if cur.is_empty() {
+                    in_q = true;
+                } else {
+                    // Treat embedded quotes in unquoted fields as literal like
+                    // a lenient reader, but keep quote state for RFC-style
+                    // quoted fields at field start.
+                    cur.push('"');
+                }
+            }
             ',' if !in_q => {
                 out.push(std::mem::take(&mut cur));
             }
             _ => cur.push(ch),
         }
     }
+    if in_q {
+        return Err("CSV parse error: unterminated quoted field".to_string());
+    }
     out.push(cur);
-    out
+    Ok(out)
 }
 
 fn is_ts_name(s: &str) -> bool {
@@ -42,22 +62,6 @@ impl ColAcc {
             ColAcc::I(Vec::with_capacity(1024))
         } else {
             ColAcc::F(Vec::with_capacity(1024))
-        }
-    }
-    #[inline]
-    fn len(&self) -> usize {
-        match self {
-            ColAcc::F(v) => v.len(),
-            ColAcc::I(v) => v.len(),
-            ColAcc::Bad => 0,
-        }
-    }
-    #[inline]
-    fn truncate(&mut self, n: usize) {
-        match self {
-            ColAcc::F(v) => v.truncate(n),
-            ColAcc::I(v) => v.truncate(n),
-            ColAcc::Bad => {}
         }
     }
     #[inline]
@@ -165,8 +169,8 @@ fn parse_lines<R: BufRead>(
 ) -> Result<Vec<ColAcc>, String> {
     let out_ncols = selected.len();
     let mut cols: Vec<ColAcc> = (0..out_ncols).map(|c| ColAcc::new(ts_flags[c])).collect();
-    let mut saved_lens: Vec<usize> = vec![0; out_ncols];
     let mut line: Vec<u8> = Vec::with_capacity(1024);
+    let mut lineno = 1usize;
     loop {
         line.clear();
         let nread = reader
@@ -175,6 +179,7 @@ fn parse_lines<R: BufRead>(
         if nread == 0 {
             break;
         }
+        lineno += 1;
         let mut a = 0usize;
         let mut e = line.len();
         while a < e && line[a].is_ascii_whitespace() {
@@ -189,12 +194,16 @@ fn parse_lines<R: BufRead>(
         let t = &line[a..e];
         if t.contains(&b'"') {
             let tstr = std::str::from_utf8(t).map_err(|_| "invalid UTF-8 in CSV".to_string())?;
-            let owned_parts = split_csv_line(tstr);
-            if owned_parts.len() < ncols {
-                continue;
+            let owned_parts = split_csv_line(tstr).map_err(|e| format!("{e} at line {lineno}"))?;
+            if owned_parts.len() > ncols {
+                return Err(format!(
+                    "CSV parse error at line {lineno}: expected {ncols} fields, got {}",
+                    owned_parts.len()
+                ));
             }
             for oi in 0..out_ncols {
-                let raw = owned_parts[selected[oi]].trim();
+                let idx = selected[oi];
+                let raw = owned_parts.get(idx).map(|s| s.trim()).unwrap_or("");
                 if ts_flags[oi] {
                     cols[oi].parse_i64(raw);
                 } else {
@@ -202,14 +211,14 @@ fn parse_lines<R: BufRead>(
                 }
             }
         } else {
-            for (oi, col) in cols.iter().enumerate() {
-                saved_lens[oi] = col.len();
+            let nfields = t.iter().filter(|&&b| b == b',').count() + 1;
+            if nfields > ncols {
+                return Err(format!(
+                    "CSV parse error at line {lineno}: expected {ncols} fields, got {nfields}"
+                ));
             }
             let mut field_idx = 0usize;
             for raw in t.split(|&b| b == b',') {
-                if field_idx >= ncols {
-                    break;
-                }
                 let oi = out_index[field_idx];
                 if oi != usize::MAX && !matches!(cols[oi], ColAcc::Bad) {
                     let mut sa = 0usize;
@@ -229,10 +238,18 @@ fn parse_lines<R: BufRead>(
                 }
                 field_idx += 1;
             }
-            if field_idx < ncols {
-                for (oi, col) in cols.iter_mut().enumerate() {
-                    col.truncate(saved_lens[oi]);
+            // Pandas pads missing trailing fields with NaN; do the same for
+            // selected float columns.
+            while field_idx < ncols {
+                let oi = out_index[field_idx];
+                if oi != usize::MAX && !matches!(cols[oi], ColAcc::Bad) {
+                    if ts_flags[oi] {
+                        cols[oi].parse_i64_bytes(b"");
+                    } else {
+                        cols[oi].parse_f64_bytes(b"");
+                    }
                 }
+                field_idx += 1;
             }
         }
     }
@@ -282,10 +299,26 @@ pub fn read_csv_table_proj(path: &str, wanted: Option<&[String]>) -> Result<IoTa
         }
     }
     let header_end = header_line.len() as u64;
-    let header_str =
+    let mut header_str =
         std::str::from_utf8(&header_line[..]).map_err(|_| "invalid UTF-8 header".to_string())?;
-    let headers = split_csv_line(header_str.trim_end_matches(['\r', '\n']));
+    header_str = header_str.strip_prefix('\u{feff}').unwrap_or(header_str);
+    let headers = split_csv_line(header_str.trim_end_matches(['\r', '\n']))
+        .map_err(|e| format!("{e} in header"))?;
     let ncols = headers.len();
+    if ncols == 0 {
+        return Err("CSV parse error: empty header".to_string());
+    }
+    {
+        let mut seen = std::collections::BTreeSet::new();
+        for h in &headers {
+            if h.is_empty() {
+                return Err("CSV parse error: empty column name".to_string());
+            }
+            if !seen.insert(h.clone()) {
+                return Err(format!("CSV parse error: duplicate column name {h:?}"));
+            }
+        }
+    }
     let selected: Vec<usize> = (0..ncols)
         .filter(|&c| match wanted {
             None => true,

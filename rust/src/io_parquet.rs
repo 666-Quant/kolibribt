@@ -1,7 +1,7 @@
 //! Streaming pure-Rust Parquet / Arrow-IPC reader -> typed column table.
 use crate::io_bin::{table_to_bin, ColData, IoTable};
 use arrow_array::{
-    Array, BooleanArray, Float32Array, Float64Array, Int32Array, Int64Array,
+    Array, ArrayRef, BooleanArray, Float32Array, Float64Array, Int32Array, Int64Array,
     TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
     TimestampSecondArray, UInt32Array, UInt64Array,
 };
@@ -337,6 +337,123 @@ unsafe fn write_bin(bin: &[u8], out_ptr: *mut *mut u8, out_len: *mut usize) -> i
     *out_len = v.len();
     std::mem::forget(v);
     0
+}
+
+fn chunks_table(fields: &[Field], batches: &[arrow_array::RecordBatch]) -> Option<IoTable> {
+    if batches.is_empty() {
+        return Some(IoTable::new());
+    }
+    let mut cols: Vec<(String, Vec<ArrayRef>, bool)> = Vec::with_capacity(fields.len());
+    for (c, field) in fields.iter().enumerate() {
+        let is_int = is_ts_name(field.name());
+        let mut chunks: Vec<ArrayRef> = Vec::with_capacity(batches.len());
+        for batch in batches {
+            if c >= batch.num_columns() {
+                return None;
+            }
+            let arr = batch.column(c);
+            if arr.null_count() != 0 {
+                return None;
+            }
+            if is_int {
+                if arr.as_any().downcast_ref::<Int64Array>().is_none() {
+                    return None;
+                }
+            } else if arr.as_any().downcast_ref::<Float64Array>().is_none() {
+                return None;
+            }
+            chunks.push(arr.clone());
+        }
+        cols.push((field.name().clone(), chunks, is_int));
+    }
+    let mut tbl = IoTable::new();
+    for (name, chunks, is_int) in cols {
+        if is_int {
+            tbl.cols.push((name, ColData::ArrowI64Chunks(chunks)));
+        } else {
+            tbl.cols.push((name, ColData::ArrowF64Chunks(chunks)));
+        }
+    }
+    Some(tbl)
+}
+
+/// Read Parquet/Feather preserving multi-batch Arrow chunks zero-copy when
+/// columns are plain non-null Float64/Int64 (timestamp) arrays; falls back to
+/// a contiguous copied table if types/nulls require conversion.
+pub fn read_arrow_chunks(
+    path: &str,
+    fmt: i32,
+    wanted: Option<&[String]>,
+) -> Result<IoTable, String> {
+    match fmt {
+        1 => {
+            let file = File::open(path).map_err(|e| format!("open: {e}"))?;
+            let builder = ParquetRecordBatchReaderBuilder::try_new(file)
+                .map_err(|e| format!("parquet: {e}"))?;
+            let all_fields: Vec<Field> = builder
+                .schema()
+                .fields()
+                .iter()
+                .map(|f| f.as_ref().clone())
+                .collect();
+            let indices: Vec<usize> = match wanted {
+                None => (0..all_fields.len()).collect(),
+                Some(names) => projection_indices(&all_fields, names),
+            };
+            if indices.is_empty() {
+                return Ok(IoTable::new());
+            }
+            let fields: Vec<Field> = indices.iter().map(|&i| all_fields[i].clone()).collect();
+            let builder = if indices.len() == all_fields.len() {
+                builder
+            } else {
+                let mask = ProjectionMask::roots(builder.parquet_schema(), indices.iter().copied());
+                builder.with_projection(mask)
+            };
+            let reader = builder.build().map_err(|e| format!("reader: {e}"))?;
+            let mut batches = Vec::new();
+            for b in reader {
+                batches.push(b.map_err(|e| format!("batch: {e}"))?);
+            }
+            if let Some(t) = chunks_table(&fields, &batches) {
+                return Ok(t);
+            }
+            read_parquet_table_proj(path, wanted)
+        }
+        2 => {
+            let file0 = File::open(path).map_err(|e| format!("open: {e}"))?;
+            let reader0 = FileReader::try_new(file0, None).map_err(|e| format!("ipc: {e}"))?;
+            let all_fields: Vec<Field> = reader0
+                .schema()
+                .fields()
+                .iter()
+                .map(|f| f.as_ref().clone())
+                .collect();
+            let indices: Vec<usize> = match wanted {
+                None => (0..all_fields.len()).collect(),
+                Some(names) => projection_indices(&all_fields, names),
+            };
+            if indices.is_empty() {
+                return Ok(IoTable::new());
+            }
+            let fields: Vec<Field> = indices.iter().map(|&i| all_fields[i].clone()).collect();
+            let file = File::open(path).map_err(|e| format!("open: {e}"))?;
+            let reader = if wanted.is_some() && indices.len() != all_fields.len() {
+                FileReader::try_new(file, Some(indices)).map_err(|e| format!("ipc: {e}"))?
+            } else {
+                FileReader::try_new(file, None).map_err(|e| format!("ipc: {e}"))?
+            };
+            let mut batches = Vec::new();
+            for b in reader {
+                batches.push(b.map_err(|e| format!("batch: {e}"))?);
+            }
+            if let Some(t) = chunks_table(&fields, &batches) {
+                return Ok(t);
+            }
+            read_feather_table_proj(path, wanted)
+        }
+        _ => Err("unsupported format".to_string()),
+    }
 }
 
 #[no_mangle]

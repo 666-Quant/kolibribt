@@ -41,6 +41,7 @@ Create with `Strategy.create(name="strategy")` or `Strategy(name)`.
 | `slippage(frac=None, ticks=None, tick_size=None)` | fraction or ticks | adverse fill slippage |
 | `size(contracts)` / `initial_cash(value)` / `price_multiplier(value)` | positive scalars | contract count, starting capital, price scaling |
 | `rebalance_cost(frac=..., bps=...)` | one of `frac`/`bps` | multi-symbol daily rebalancing cost on drifted-weight turnover (0 by default; single-symbol unaffected) |
+| `accounting(annual_financing_rate=0.0, short_borrow_rate=0.0, initial_margin_pct=None, maintenance_margin_pct=None, gross_exposure=None, short_exposure=None)` | annual decimal rates / margin fractions | optional daily financing, short borrow and deterministic margin-call liquidation overlay; default-off preserves bit-identical outputs |
 
 > `price_multiplier` scales bar prices; it does not change tick value, margin
 > or contract fees (use `fees(per_side=...)` for dollar fees).
@@ -170,8 +171,11 @@ than invented boundary values. `TRADING_DAYS_PER_YEAR = 252`,
 - `load_csv(path, columns=None)`, `load_parquet(path, columns=None)` — Rust streaming readers with projection pushdown and zero-copy NumPy views where possible. CSV uses a parallel chunk parser for large files.
 - `load_scid(path, timeframe="1s", start=0, limit=None, columns=None)` — native Rust Sierra `.scid` bar loader; returns OHLCV/orderflow bar frame (`ts_event`, `open/high/low/close`, `volume`, `buy_vol`, `sell_vol`, `num_trades`, `delta`, `flow`). `start`/`limit` slice raw records; malformed files fail closed.
 - `load_scid_ticks(path, start=0, limit=None, columns=None)` — native Rust raw Sierra `.scid` tick-event table (`ts_event`, raw OHLC, `num_trades`, `volume`, `bid_vol`, `ask_vol`, `delta`, `flow`); same fail-closed validation and record slicing as `load_scid`.
+- `load_scid_continuous(paths, roll_dates, timeframe="1s", roll_hour=17, adjust="ratio", roll_ref="open")` — load `.scid` contracts and stitch them into a continuous frame; `kbt.stitch_contracts(frames, roll_dates, ...)` works on in-memory frames (`adjust="ratio"|"difference"|"none"`).
+- `load_arrow_chunks(path, format=None, columns=None)` — zero-copy per-batch Parquet/Feather chunks as a list of dict frames (each NumPy array is backed by the Rust Arrow table; no concatenation copy).
 - `load_depth(path, levels=10, timeframe=None, price_multiplier=1.0, start=0, limit=None)` — native Rust Sierra `.depth` replay into best-first L2 snapshot arrays `{bid_px, bid_sz, ask_px, ask_sz, timestamps}` compatible with `simulate_l2`/`l2_features`; `kbt.load_l2` also accepts `.depth` files directly.
-- `kbt.us_market_holidays(year)`, `kbt.is_us_market_holiday(day)`, `kbt.is_us_trading_day(day)` — rule-based full US market holiday calendar helpers (product-specific CME half-days remain out of scope).
+- `kbt.us_market_holidays(year)`, `kbt.is_us_market_holiday(day)`, `kbt.is_us_trading_day(day)` — rule-based full US market holiday calendar helpers.
+- `kbt.cme_holiday_schedule(year, product_group="equity_index")`, `kbt.cme_early_closes(year, product_group="equity_index")`, `kbt.cme_session_close_ct(day, product_group="equity_index")` — CME product-group holiday/early-close schedule (`equity_index`, `interest_rates`, `energy`, `metals`, `fx`, `grains`, `livestock`) including early halts, short Good Friday sessions and early closes (published 2026 pattern).
 - `_read_table(path, format=None, columns=None)` — raw typed columns before `to_frame` validation.
 - `trading_day_arrays(ts_event, tz="America/Chicago", roll_hour=17)` — `(day_ids, day_end_idx, day_labels)`; native Chicago DST/roll-hour grouping, pandas fallback for other timezones/pre-2007.
 - `day_end_from_day_ids(day_ids)` — `(day_end_idx, day_labels)`.

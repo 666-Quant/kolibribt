@@ -698,6 +698,14 @@ class Strategy:
         self.entry_order_spec: dict[str, Any] = {"type": "market"}
         self.partial_spec: dict[str, Any] = {}
         self.rebalance_cost_frac: float = 0.0
+        self.accounting_spec: dict[str, Any] = {
+            "annual_financing_rate": 0.0,
+            "short_borrow_rate": 0.0,
+            "initial_margin_pct": None,
+            "maintenance_margin_pct": None,
+            "gross_exposure": None,
+            "short_exposure": None,
+        }
         self._compiled: dict[tuple, CompiledExpression] = {}
 
     @classmethod
@@ -856,6 +864,113 @@ class Strategy:
             raise ValueError("price_multiplier must be positive")
         self.multiplier = float(value)
         return self
+
+    def accounting(
+        self,
+        *,
+        annual_financing_rate: float = 0.0,
+        short_borrow_rate: float = 0.0,
+        initial_margin_pct: float | None = None,
+        maintenance_margin_pct: float | None = None,
+        gross_exposure: float | None = None,
+        short_exposure: float | None = None,
+    ) -> "Strategy":
+        """Optional deterministic financing / borrow / margin-call overlay.
+
+        ``annual_financing_rate`` and ``short_borrow_rate`` are annual decimal
+        rates (0.05 = 5%) charged daily on excess gross leverage
+        ``max(0, gross_exposure - 1)`` and short exposure respectively, using a
+        365.25-day year. ``initial_margin_pct`` / ``maintenance_margin_pct`` are
+        fractions of gross notional (0.1 = 10%): if portfolio equity falls to
+        the maintenance requirement, positions are liquidated at that day's
+        close and the portfolio stays in cash (equity frozen) for later days.
+        For multi-symbol runs exposures default to ``sum(|weights|)`` and
+        ``sum(max(0, -weights))``; for single-symbol runs they default to 1.0
+        and 0.0 unless overridden. Defaults disable the overlay and preserve
+        existing bit-identical results.
+        """
+        rate = float(annual_financing_rate)
+        borrow = float(short_borrow_rate)
+        if not (math.isfinite(rate) and rate >= 0.0):
+            raise ValueError("annual_financing_rate must be finite and >= 0")
+        if not (math.isfinite(borrow) and borrow >= 0.0):
+            raise ValueError("short_borrow_rate must be finite and >= 0")
+        for name, val in (("initial_margin_pct", initial_margin_pct), ("maintenance_margin_pct", maintenance_margin_pct)):
+            if val is not None:
+                fv = float(val)
+                if not (math.isfinite(fv) and 0.0 < fv < 1.0):
+                    raise ValueError(f"{name} must be in (0, 1)")
+        for name, val in (("gross_exposure", gross_exposure), ("short_exposure", short_exposure)):
+            if val is not None:
+                fv = float(val)
+                if not (math.isfinite(fv) and fv >= 0.0):
+                    raise ValueError(f"{name} must be finite and >= 0")
+        self.accounting_spec = {
+            "annual_financing_rate": rate,
+            "short_borrow_rate": borrow,
+            "initial_margin_pct": None if initial_margin_pct is None else float(initial_margin_pct),
+            "maintenance_margin_pct": None if maintenance_margin_pct is None else float(maintenance_margin_pct),
+            "gross_exposure": None if gross_exposure is None else float(gross_exposure),
+            "short_exposure": None if short_exposure is None else float(short_exposure),
+        }
+        return self
+
+    def _accounting_active(self) -> bool:
+        s = self.accounting_spec
+        return bool(
+            s.get("annual_financing_rate", 0.0) != 0.0
+            or s.get("short_borrow_rate", 0.0) != 0.0
+            or s.get("initial_margin_pct") is not None
+            or s.get("maintenance_margin_pct") is not None
+        )
+
+    def _apply_accounting(
+        self, eq: Any, *, gross_exposure: float, short_exposure: float
+    ) -> tuple[np.ndarray, list[int]]:
+        arr = np.asarray(eq, dtype=np.float64).reshape(-1)
+        if len(arr) == 0 or not self._accounting_active():
+            return arr.copy(), []
+        s = self.accounting_spec
+        gross = max(0.0, float(gross_exposure))
+        short = max(0.0, float(short_exposure))
+        annual_cost = (
+            max(0.0, gross - 1.0) * float(s["annual_financing_rate"])
+            + short * float(s["short_borrow_rate"])
+        ) / 365.25
+        maint = s.get("maintenance_margin_pct")
+        init = s.get("initial_margin_pct")
+        out = np.empty_like(arr)
+        out[0] = arr[0]
+        level = float(arr[0])
+        active = True
+        calls: list[int] = []
+        if (init is not None and level < gross * float(init)) or (
+            maint is not None and level <= gross * float(maint)
+        ):
+            active = False
+            calls.append(0)
+        for t in range(1, len(arr)):
+            if active:
+                prev = float(arr[t - 1])
+                r = float(arr[t]) / prev - 1.0 if prev != 0.0 and math.isfinite(prev) else 0.0
+                r_net = (1.0 + r) * (1.0 - annual_cost) - 1.0 if annual_cost else r
+                level *= 1.0 + r_net
+                if maint is not None and level <= gross * float(maint):
+                    active = False
+                    calls.append(t)
+            out[t] = level
+        return out, calls
+
+    def _single_accounting(self, eq: Any) -> tuple[np.ndarray, dict[str, Any]]:
+        if not self._accounting_active():
+            return np.asarray(eq, dtype=np.float64), {}
+        s = self.accounting_spec
+        gross = float(s["gross_exposure"]) if s.get("gross_exposure") is not None else 1.0
+        short = float(s["short_exposure"]) if s.get("short_exposure") is not None else 0.0
+        out, calls = self._apply_accounting(eq, gross_exposure=gross, short_exposure=short)
+        info = dict(self.accounting_spec)
+        info["margin_call_days"] = calls
+        return out, {"accounting": info}
 
     def rebalance_cost(self, *, frac: float | None = None, bps: float | None = None) -> "Strategy":
         """Per-unit turnover cost for daily multi-symbol portfolio rebalancing.
@@ -1158,14 +1273,16 @@ class Strategy:
                     trade_arrays = None
                     if record_trades:
                         trade_arrays = {k2: out_r[k2] for k2 in ("entry_idx", "exit_idx", "entry_price", "exit_price", "side", "reason")}
+                    eq_norm = out_r["day_eq"] / float(self.init_cash)
+                    eq_norm, acct_extra = self._single_accounting(eq_norm)
                     return Result(
                         name=name or self.name, params=params,
-                        day_eq=out_r["day_eq"] / float(self.init_cash), pnls=out_r["pnls"],
+                        day_eq=eq_norm, pnls=out_r["pnls"],
                         n_trades=out_r["n_trades"], max_drawdown_pct=float(out_r["max_drawdown_pct"]),
                         max_drawdown_duration_bars=int(out_r["max_drawdown_duration_bars"]),
                         init_cash=float(self.init_cash), day_labels=ctx.get("day_labels"),
                         n_bars=n,
-                        extra={"sl_stop": sl_r, "tp_stop": tp_r, "fee_frac": fee_r, "slip_frac": slip_r, "trail_frac": trail_r, "be_trigger_frac": be_r},
+                        extra={"sl_stop": sl_r, "tp_stop": tp_r, "fee_frac": fee_r, "slip_frac": slip_r, "trail_frac": trail_r, "be_trigger_frac": be_r, **acct_extra},
                         trade_arrays=trade_arrays, symbol=symbol,
                     )
                 except Exception as exc:
@@ -1265,10 +1382,11 @@ class Strategy:
             mdd = rr["max_drawdown_pct"]
             mdur = rr["max_drawdown_duration_bars"]
             trade_arrays = None
+        eq_norm, acct_extra = self._single_accounting(day_eq_usd / float(self.init_cash))
         return Result(
             name=name or self.name,
             params=params,
-            day_eq=day_eq_usd / float(self.init_cash),
+            day_eq=eq_norm,
             pnls=pnls,
             n_trades=nt,
             max_drawdown_pct=float(mdd),
@@ -1276,7 +1394,7 @@ class Strategy:
             init_cash=float(self.init_cash),
             day_labels=ctx.get("day_labels"),
             n_bars=n,
-            extra={"sl_stop": sl, "tp_stop": tp, "fee_frac": fee_frac, "slip_frac": slip_frac, "trail_frac": trail, "be_trigger_frac": be},
+            extra={"sl_stop": sl, "tp_stop": tp, "fee_frac": fee_frac, "slip_frac": slip_frac, "trail_frac": trail, "be_trigger_frac": be, **acct_extra},
             trade_arrays=trade_arrays,
             symbol=symbol,
         )
@@ -1290,7 +1408,7 @@ class Strategy:
     ) -> list[Result] | None:
         if not combos:
             return []
-        if _rust.backend() != "rust":
+        if _rust.backend() != "rust" or self._accounting_active():
             return None
         if not all(self._rules.get(k) is None or isinstance(self._rules.get(k), str)
                    for k in ("long_entry", "short_entry", "long_exit", "short_exit")):
@@ -1348,7 +1466,11 @@ class Strategy:
     ) -> list[Result] | None:
         if not combos:
             return []
-        if _rust.backend() != "rust" or self.rebalance_cost_frac != 0.0:
+        if (
+            _rust.backend() != "rust"
+            or self.rebalance_cost_frac != 0.0
+            or self._accounting_active()
+        ):
             return None
         if not all(self._rules.get(k) is None or isinstance(self._rules.get(k), str)
                    for k in ("long_entry", "short_entry", "long_exit", "short_exit")):
@@ -1495,23 +1617,27 @@ class Strategy:
             raise ValueError("weights must sum to a positive value")
         return {sym: float(weights.get(sym, 0.0)) / tot for sym in symbols}
 
-    @staticmethod
     def _combine_weighted_returns(
+        self,
         raw_returns: list[np.ndarray],
         symbols: Sequence[str],
         weights: dict[str, float],
         rebalance_cost_frac: float = 0.0,
-    ) -> np.ndarray:
+        *,
+        return_info: bool = False,
+    ) -> np.ndarray | tuple[np.ndarray, list[int]]:
         """Combine aligned per-symbol daily returns into portfolio equity.
 
         With zero cost this is the historical weighted sum + cumprod path
         (bit-identical). With a positive ``rebalance_cost_frac`` each day is
         rebalanced back to target weights and one-way turnover is charged on the
-        drifted weights.
+        drifted weights. Optional accounting financing/margin overlay is applied
+        after portfolio returns when configured.
         """
         n_syms = len(raw_returns)
         if n_syms == 0:
-            return np.empty(0, dtype=np.float64)
+            out = np.empty(0, dtype=np.float64)
+            return (out, []) if return_info else out
         n_days = len(raw_returns[0])
         if rebalance_cost_frac == 0.0:
             port_d = np.sum(np.stack([raw_returns[i] * weights[symbols[i]] for i in range(n_syms)], axis=0), axis=0)
@@ -1534,7 +1660,23 @@ class Strategy:
         port_eq = np.cumprod(1.0 + port_d)
         if len(port_eq) and port_eq[0] != 0:
             port_eq = port_eq / port_eq[0]
-        return port_eq
+        calls: list[int] = []
+        if self._accounting_active():
+            s = self.accounting_spec
+            gross = (
+                float(s["gross_exposure"])
+                if s.get("gross_exposure") is not None
+                else sum(abs(float(weights[sym])) for sym in symbols)
+            )
+            short = (
+                float(s["short_exposure"])
+                if s.get("short_exposure") is not None
+                else sum(max(0.0, -float(weights[sym])) for sym in symbols)
+            )
+            port_eq, calls = self._apply_accounting(
+                port_eq, gross_exposure=gross, short_exposure=short,
+            )
+        return (port_eq, calls) if return_info else port_eq
 
     def _slice_context_union(
         self, ctx: dict[str, Any], align: np.ndarray, u0: int, u1: int
@@ -1573,9 +1715,14 @@ class Strategy:
                 pnls_list.append(r.pnls)
                 n_trades += int(r.n_trades)
             rets.append(_metrics.daily_returns(eq, base=1.0))
-        port_eq = self._combine_weighted_returns(
-            rets, symbols, weights, self.rebalance_cost_frac,
+        port_eq, acct_calls = self._combine_weighted_returns(
+            rets, symbols, weights, self.rebalance_cost_frac, return_info=True,
         )
+        extra: dict[str, Any] = {"symbols": list(symbols), "weights": weights}
+        if self._accounting_active():
+            acct = dict(self.accounting_spec)
+            acct["margin_call_days"] = acct_calls
+            extra["accounting"] = acct
         pnls = np.concatenate(pnls_list) if pnls_list else np.empty(0, dtype=np.float64)
         mdd = _metrics.max_drawdown(port_eq)
         mdur = _metrics.drawdown_duration(port_eq)
@@ -1590,7 +1737,7 @@ class Strategy:
             init_cash=float(self.init_cash),
             day_labels=union_labels,
             n_bars=0,
-            extra={"symbols": list(symbols), "weights": weights},
+            extra=extra,
             trade_arrays=None,
             symbol=None,
         )
@@ -1621,6 +1768,7 @@ class Strategy:
         if (
             identity
             and self.rebalance_cost_frac == 0.0
+            and not self._accounting_active()
             and _rust.backend() == "rust"
             and all(self._rules.get(k) is None or isinstance(self._rules.get(k), str)
                     for k in ("long_entry", "short_entry", "long_exit", "short_exit"))
@@ -1690,9 +1838,14 @@ class Strategy:
         for si, (sym, r) in enumerate(parts):
             eq = r.day_eq if identity else self._align_equity(r.day_eq, aligns[si])
             rets.append(_metrics.daily_returns(eq, base=1.0))
-        port_eq = self._combine_weighted_returns(
-            rets, symbols, w, self.rebalance_cost_frac,
+        port_eq, acct_calls = self._combine_weighted_returns(
+            rets, symbols, w, self.rebalance_cost_frac, return_info=True,
         )
+        extra: dict[str, Any] = {"symbols": symbols, "weights": w}
+        if self._accounting_active():
+            acct = dict(self.accounting_spec)
+            acct["margin_call_days"] = acct_calls
+            extra["accounting"] = acct
         pnls = np.concatenate([r.pnls for _, r in parts]) if parts else np.empty(0)
         ta: dict[str, np.ndarray] | None = None
         if record_trades and all(r.trade_arrays is not None for _, r in parts):
@@ -1712,7 +1865,7 @@ class Strategy:
             init_cash=float(self.init_cash),
             day_labels=union_labels if union_labels is not None else parts[0][1].day_labels,
             n_bars=parts[0][1].n_bars,
-            extra={"symbols": symbols, "weights": w},
+            extra=extra,
             trade_arrays=ta,
             symbol=None,
         )
@@ -2222,6 +2375,7 @@ class Strategy:
         }
         native_ok = (
             _rust.backend() == "rust"
+            and not self._accounting_active()
             and objective in obj_codes
             and all(self._rules.get(k) is None or isinstance(self._rules.get(k), str)
                     for k in ("long_entry", "short_entry", "long_exit", "short_exit"))

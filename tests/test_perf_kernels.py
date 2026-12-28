@@ -808,6 +808,79 @@ def test_io_multibatch_feather_projection(tmp_path):
     assert set(raw) == {"open", "high", "low", "close", "feat"}
     np.testing.assert_allclose(raw["close"], cols["close"], rtol=0, atol=1e-12)
     np.testing.assert_allclose(raw["feat"], cols["feat"], rtol=0, atol=1e-12)
+    # Zero-copy multi-batch chunk API preserves native Arrow batches (no concat copy).
+    chunks = kbt.io.load_arrow_chunks(p, columns=["ts_event", "open", "close", "feat"])
+    assert len(chunks) == 3
+    assert [len(c["close"]) for c in chunks] == [100, 100, 100]
+    for c in chunks:
+        assert not c["close"].flags.owndata and c["close"].base is not None
+    np.testing.assert_allclose(np.concatenate([c["close"] for c in chunks]), cols["close"], rtol=0, atol=1e-12)
+    assert np.concatenate([c["ts_event"] for c in chunks]).dtype == np.int64
+    # Keep one chunk view alive after dropping the chunk list and its owner.
+    view = chunks[0]["close"]
+    del chunks, c
+    gc.collect()
+    np.testing.assert_allclose(view[:3], cols["close"][:3], rtol=0, atol=1e-12)
+
+
+def test_csv_error_parity_with_pandas(tmp_path):
+    import kolibribt.io as kio
+    pd = pytest.importorskip("pandas")
+    if not (_rust.available() and _rust.io_csv_available()):
+        pytest.skip("Rust CSV IO unavailable")
+
+    def assert_both_raise(text: str, exc=(Exception,)):
+        p = tmp_path / "bad.csv"
+        p.write_text(text, encoding="utf-8")
+        with pytest.raises(exc):
+            kio.load_csv(p)
+        with pytest.raises(exc):
+            pd.read_csv(p)
+
+    # Unterminated quote fails closed in both readers.
+    assert_both_raise('ts_event,open,high,low,close\n1700000000000000000,"1,2,0.5,1\n')
+    # Short trailing fields are padded with NaN like pandas.
+    p_short = tmp_path / "short.csv"
+    p_short.write_text(
+        "ts_event,open,high,low,close\n"
+        "1700000000000000000,1,2,0.5\n",
+        encoding="utf-8",
+    )
+    got_short = kio.load_csv(p_short)
+    want_short = pd.read_csv(p_short)
+    np.testing.assert_allclose(got_short["close"], want_short["close"].to_numpy(), equal_nan=True)
+    np.testing.assert_allclose(got_short["open"], want_short["open"].to_numpy())
+    # Required numeric column with an invalid value fails through to_frame in
+    # both paths (pandas infers object; Rust marks the column unusable).
+    p = tmp_path / "badval.csv"
+    p.write_text(
+        "ts_event,open,high,low,close\n"
+        "1700000000000000000,100,101,99,oops\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError):
+        kio.load_csv(p)
+    with pytest.raises(ValueError):
+        kbt.io.to_frame(pd.read_csv(p))
+    # Missing required column and duplicate/empty header names fail closed.
+    p2 = tmp_path / "missing.csv"
+    p2.write_text("ts_event,open,high,low\n1,1,1,1\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        kio.load_csv(p2)
+    with pytest.raises(ValueError):
+        kbt.io.to_frame(pd.read_csv(p2))
+    # UTF-8 BOM header and escaped quotes still parse like pandas.
+    p3 = tmp_path / "bom_quotes.csv"
+    p3.write_text(
+        "\ufeffts_event,open,high,low,close,feat\n"
+        '1700000000000000000,"100.5","101.0",99.25,"100.75","0.5"\n',
+        encoding="utf-8",
+    )
+    got = kio.load_csv(p3)
+    want = pd.read_csv(p3)
+    np.testing.assert_allclose(got["open"], want["open"].to_numpy(), rtol=0, atol=1e-12)
+    np.testing.assert_allclose(got["close"], want["close"].to_numpy(), rtol=0, atol=1e-12)
+    np.testing.assert_allclose(got["feat"], want["feat"].to_numpy(), rtol=0, atol=1e-12)
 
 
 def test_metric_stats_batch_and_daily_returns_matrix_match_fallback(monkeypatch):
