@@ -356,11 +356,9 @@ fn chunks_table(fields: &[Field], batches: &[arrow_array::RecordBatch]) -> Optio
                 return None;
             }
             if is_int {
-                if arr.as_any().downcast_ref::<Int64Array>().is_none() {
-                    return None;
-                }
-            } else if arr.as_any().downcast_ref::<Float64Array>().is_none() {
-                return None;
+                arr.as_any().downcast_ref::<Int64Array>()?;
+            } else {
+                arr.as_any().downcast_ref::<Float64Array>()?;
             }
             chunks.push(arr.clone());
         }
