@@ -326,6 +326,153 @@ pub fn read_scid_table(
     Ok(filter_table(tbl, wanted))
 }
 
+/// Load raw Sierra `.scid` record contents as a tick-event table.
+///
+/// Unlike [`read_scid_table`], this does not aggregate into bars: each output
+/// row corresponds to one raw `.scid` record with `ts_event` (nanoseconds),
+/// raw OHLC, `num_trades`, `volume`, `bid_vol`, `ask_vol`, signed `delta`
+/// (`ask_vol - bid_vol`) and `flow = delta / max(volume, 1)` when volume > 0.
+/// `start` and `limit` slice raw records. Validation is identical to the bar
+/// loader (bad signature/size, truncated records, non-positive timestamps,
+/// non-monotonic timestamps and invalid non-positive closes fail closed).
+pub fn read_scid_ticks_table(
+    path: &str,
+    start: usize,
+    limit: Option<usize>,
+    wanted: Option<&[String]>,
+) -> Result<IoTable, String> {
+    let mut f = File::open(path).map_err(|e| format!("scid {}: {e}", path))?;
+    let len = f
+        .metadata()
+        .map_err(|e| format!("scid {}: {e}", path))?
+        .len() as usize;
+    if len < SCID_HEADER_LEN {
+        return Err(format!("invalid scid {path}: file too small ({len} bytes)"));
+    }
+    let mut header = [0u8; SCID_HEADER_LEN];
+    f.read_exact(&mut header)
+        .map_err(|e| format!("scid {}: {e}", path))?;
+    if &header[0..4] != b"SCID" {
+        return Err(format!("invalid scid {path}: bad signature"));
+    }
+    let hsize = read_u32(&header, 4) as usize;
+    let rsize = read_u32(&header, 8) as usize;
+    let header_size = if (SCID_HEADER_LEN..=4096).contains(&hsize) && hsize <= len {
+        hsize
+    } else {
+        SCID_HEADER_LEN
+    };
+    if rsize != 0 && rsize != SCID_RECORD_LEN {
+        return Err(format!(
+            "invalid scid {path}: unsupported record size {rsize}"
+        ));
+    }
+    if len <= header_size || !(len - header_size).is_multiple_of(SCID_RECORD_LEN) {
+        return Err(format!(
+            "invalid scid {path}: truncated or header-only file"
+        ));
+    }
+    let total = (len - header_size) / SCID_RECORD_LEN;
+    if start > total {
+        return Err(format!(
+            "scid {path}: start record {start} > record count {total}"
+        ));
+    }
+    let take = limit.unwrap_or(total - start).min(total - start);
+    if take == 0 {
+        return Err(format!("scid {path}: no records to load"));
+    }
+    f.seek(SeekFrom::Start(
+        (header_size + start * SCID_RECORD_LEN) as u64,
+    ))
+    .map_err(|e| format!("scid {}: {e}", path))?;
+
+    let mut ts_out: Vec<i64> = Vec::with_capacity(take);
+    let mut open_out: Vec<f64> = Vec::with_capacity(take);
+    let mut high_out: Vec<f64> = Vec::with_capacity(take);
+    let mut low_out: Vec<f64> = Vec::with_capacity(take);
+    let mut close_out: Vec<f64> = Vec::with_capacity(take);
+    let mut ntr_out: Vec<f64> = Vec::with_capacity(take);
+    let mut volume_out: Vec<f64> = Vec::with_capacity(take);
+    let mut bid_out: Vec<f64> = Vec::with_capacity(take);
+    let mut ask_out: Vec<f64> = Vec::with_capacity(take);
+    let mut delta_out: Vec<f64> = Vec::with_capacity(take);
+    let mut flow_out: Vec<f64> = Vec::with_capacity(take);
+
+    const CHUNK: usize = 65_536;
+    let mut buf = vec![0u8; CHUNK * SCID_RECORD_LEN];
+    let mut done = 0usize;
+    let mut last_ts: Option<i64> = None;
+    while done < take {
+        let count = (take - done).min(CHUNK);
+        let need = count * SCID_RECORD_LEN;
+        f.read_exact(&mut buf[..need])
+            .map_err(|e| format!("scid {}: {e}", path))?;
+        for j in 0..count {
+            let o = j * SCID_RECORD_LEN;
+            let rec = &buf[o..o + SCID_RECORD_LEN];
+            let ts_us = read_i64(rec, 0);
+            let ts_ns = (ts_us - SIERRA_EPOCH_OFFSET_US).saturating_mul(1000);
+            if ts_ns <= 0 {
+                return Err(format!(
+                    "invalid scid {path}: non-positive timestamp at record {}",
+                    start + done + j
+                ));
+            }
+            if let Some(prev) = last_ts {
+                if ts_ns < prev {
+                    return Err(format!(
+                        "invalid scid {path}: non-monotonic timestamp at record {}",
+                        start + done + j
+                    ));
+                }
+            }
+            last_ts = Some(ts_ns);
+            let op_raw = read_f32(rec, 8) as f64;
+            let hi = read_f32(rec, 12) as f64;
+            let lo = read_f32(rec, 16) as f64;
+            let c = read_f32(rec, 20) as f64;
+            if !c.is_finite() || c <= 0.0 {
+                return Err(format!(
+                    "invalid scid {path}: invalid close {c} at record {}",
+                    start + done + j
+                ));
+            }
+            let op = if op_raw > 0.0 { op_raw } else { c };
+            let nt = read_u32(rec, 24) as f64;
+            let vol = read_u32(rec, 28) as f64;
+            let bid_vol = read_u32(rec, 32) as f64;
+            let ask_vol = read_u32(rec, 36) as f64;
+            let delta = ask_vol - bid_vol;
+            ts_out.push(ts_ns);
+            open_out.push(op);
+            high_out.push(hi);
+            low_out.push(lo);
+            close_out.push(c);
+            ntr_out.push(nt);
+            volume_out.push(vol);
+            bid_out.push(bid_vol);
+            ask_out.push(ask_vol);
+            delta_out.push(delta);
+            flow_out.push(if vol > 0.0 { delta / vol.max(1.0) } else { 0.0 });
+        }
+        done += count;
+    }
+    let mut tbl = IoTable::new();
+    tbl.push_i64("ts_event", ts_out);
+    tbl.push_f64("open", open_out);
+    tbl.push_f64("high", high_out);
+    tbl.push_f64("low", low_out);
+    tbl.push_f64("close", close_out);
+    tbl.push_f64("num_trades", ntr_out);
+    tbl.push_f64("volume", volume_out);
+    tbl.push_f64("bid_vol", bid_out);
+    tbl.push_f64("ask_vol", ask_out);
+    tbl.push_f64("delta", delta_out);
+    tbl.push_f64("flow", flow_out);
+    Ok(filter_table(tbl, wanted))
+}
+
 #[derive(Clone)]
 struct Snap {
     bid_px: Vec<f64>,
@@ -702,9 +849,41 @@ mod tests {
         let proj =
             read_scid_table(p.to_str().unwrap(), 1_000_000_000, 0, None, Some(&wanted)).unwrap();
         assert_eq!(proj.cols.len(), 2);
+        let ticks = read_scid_ticks_table(p.to_str().unwrap(), 0, None, None).unwrap();
+        let tcol = |name: &str| {
+            ticks
+                .cols
+                .iter()
+                .find(|(n, _)| n == name)
+                .unwrap()
+                .1
+                .as_f64()
+                .to_vec()
+        };
+        assert_eq!(tcol("close"), vec![100.5, 101.0, 101.5]);
+        assert_eq!(tcol("num_trades"), vec![1.0, 2.0, 3.0]);
+        assert_eq!(tcol("volume"), vec![10.0, 20.0, 30.0]);
+        assert_eq!(tcol("bid_vol"), vec![4.0, 5.0, 10.0]);
+        assert_eq!(tcol("ask_vol"), vec![6.0, 15.0, 20.0]);
+        assert_eq!(tcol("delta"), vec![2.0, 10.0, 10.0]);
+        let ticks_wanted = vec!["ts_event".to_string(), "delta".to_string()];
+        let ticks_proj =
+            read_scid_ticks_table(p.to_str().unwrap(), 1, Some(1), Some(&ticks_wanted)).unwrap();
+        assert_eq!(ticks_proj.cols.len(), 2);
+        assert_eq!(
+            ticks_proj
+                .cols
+                .iter()
+                .find(|(n, _)| n == "delta")
+                .unwrap()
+                .1
+                .as_f64(),
+            &[10.0]
+        );
         let _ = std::fs::remove_file(&p);
         // header-only / bad signature fail closed
         assert!(read_scid_table("/nonexistent/file.scid", 1_000_000_000, 0, None, None).is_err());
+        assert!(read_scid_ticks_table("/nonexistent/file.scid", 0, None, None).is_err());
     }
 
     fn depth_record(ts_us: i64, cmd: u8, price: f32, qty: u32) -> Vec<u8> {

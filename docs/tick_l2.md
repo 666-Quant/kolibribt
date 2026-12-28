@@ -66,6 +66,24 @@ volume-weighted price across consumed levels (remaining quantity beyond shown
 depth uses the worst displayed level). `depth_vwap(..., side="buy", contracts=q)`
 exposes the same calculation directly.
 
+## Trade side inference and native Sierra data
+
+```python
+side = kbt.infer_trade_side(price, bid, ask)   # Lee-Ready: +1 buy, -1 sell
+
+bars = kbt.io.load_scid("ESZ5.scid", timeframe="1s")   # aggregated bars
+ticks = kbt.io.load_scid_ticks("ESZ5.scid")             # raw tick-event rows
+l2 = kbt.io.load_depth("ESZ5.depth", levels=10,
+                       price_multiplier=0.01)           # L2 snapshots
+```
+
+`load_scid_ticks` returns `ts_event`, raw OHLC, `num_trades`, `volume`,
+`bid_vol`, `ask_vol`, signed `delta = ask_vol - bid_vol` and `flow`.
+`infer_trade_side` uses the quote rule (`price >= ask` buy, `price <= bid`
+sell) with tick-rule fallback inside the spread and repeats the last side on
+zero ticks. Native `.depth` loaders were validated on real CME Globex ESZ5
+MBP-10 snapshots; see [real-data validation](real_data_validation.md).
+
 ## Data frames / Parquet
 
 ```python

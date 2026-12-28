@@ -1,3 +1,34 @@
+## 0.16.0
+- **Raw Sierra `.scid` tick-event loader**: `kbt.io.load_scid_ticks(path,
+  start=0, limit=None, columns=None)` / `kbt_scid_ticks_to_table` exposes one
+  row per raw record (`ts_event`, raw OHLC, `num_trades`, `volume`, `bid_vol`,
+  `ask_vol`, signed `delta`, `flow`) with the same fail-closed validation and
+  projection as the bar loader.
+- **Option chains and volatility surfaces**:
+  - `parse_option_symbol` parses CME-style (`ESZ5 C6700`) and OCC-style
+    symbols.
+  - `OptionChain` provides point-in-time quote lookup/filtering, per-contract
+    mid/last handling, implied vols and multi-expiry surface calibration.
+  - `fit_vol_smile` (polynomial in log-moneyness) and `fit_vol_surface`
+    (linear total-variance interpolation across expiries) calibrate deterministic
+    smiles/surfaces; futures-style options use Black-76 via Black-Scholes with
+    `spot=forward`, `dividend=rate`.
+- **Trade-side inference**: `kbt.infer_trade_side(price, bid, ask)` implements
+  Lee-Ready quote-rule + tick-rule classification.
+- **Portfolio rebalancing costs**: `Strategy.rebalance_cost(frac=...)` /
+  `.rebalance_cost(bps=...)` charges one-way turnover on drifted weights for
+  multi-symbol portfolios; zero-cost paths stay bit-identical.
+- **US market calendar helpers**: `us_market_holidays(year)`,
+  `is_us_market_holiday`, `is_us_trading_day` (rule-based full holidays;
+  product-specific CME half-days remain out of scope).
+- **Real CME Globex validation**: optional env-gated tests and
+  `benchmarks/cme_real_data.py` validate the native `.depth` loader on real
+  ESZ5 MBP-10 snapshots and options/greeks/smiles on real ESZ5 option quotes;
+  see `docs/real_data_validation.md`.
+- Tests: 94 pytest tests total (91 pass / 3 skipped without optional real-data
+  env; 93 pass / 1 skipped with CME real-data env locally), Rust unit tests,
+  and updated docs/limits.
+
 ## 0.15.0
 - **Native Sierra `.scid` and `.depth` readers** in the Rust core:
   - `kbt.io.load_scid(path, timeframe="1s", start=0, limit=None, columns=None)`

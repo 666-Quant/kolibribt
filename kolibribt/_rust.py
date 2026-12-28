@@ -2624,6 +2624,11 @@ def _configure_sierra(lib: ctypes.CDLL) -> None:
             vp, vp, sz,
         ]
         lib.kbt_scid_to_table.restype = vp
+    if hasattr(lib, "kbt_scid_ticks_to_table"):
+        lib.kbt_scid_ticks_to_table.argtypes = [
+            ctypes.c_char_p, sz, ctypes.c_int64, vp, vp, sz,
+        ]
+        lib.kbt_scid_ticks_to_table.restype = vp
     if hasattr(lib, "kbt_depth_to_table"):
         lib.kbt_depth_to_table.argtypes = [
             ctypes.c_char_p, ctypes.c_double, sz, ctypes.c_int64,
@@ -2680,6 +2685,23 @@ def scid_to_arrays(path: str, timeframe_ns: int, start: int = 0, limit: int | No
     )
     if not handle:
         raise ValueError(f"Rust native scid read failed: {path}")
+    return _table_handle_to_arrays(lib, handle)
+
+
+def scid_ticks_to_arrays(path: str, start: int = 0, limit: int | None = None, columns=None):
+    """Read raw Sierra `.scid` record rows natively into NumPy arrays."""
+    lib = load_library()
+    if lib is None or not hasattr(lib, "kbt_scid_ticks_to_table"):
+        raise RuntimeError("Rust native .scid tick loader unavailable (rebuild rust core)")
+    _configure_sierra(lib)
+    names_arr, lens_arr, n_names, names_ptr, lens_ptr = _sierra_wanted_maps(columns)
+    lim = -1 if limit is None else int(limit)
+    handle = lib.kbt_scid_ticks_to_table(
+        str(path).encode("utf-8"), int(start), lim,
+        names_ptr or 0, lens_ptr or 0, n_names,
+    )
+    if not handle:
+        raise ValueError(f"Rust native scid tick read failed: {path}")
     return _table_handle_to_arrays(lib, handle)
 
 

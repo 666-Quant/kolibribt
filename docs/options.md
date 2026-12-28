@@ -20,6 +20,33 @@ put-call parity for the in-the-money leg, avoiding cancellation on deep ITM /
 short-dated contracts. Implied volatility uses bracketed Newton with bisection
 fallback and returns `nan` when a price violates no-arbitrage bounds.
 
+## Symbols, chains and volatility surfaces
+
+```python
+info = kbt.parse_option_symbol("ESZ5 C6700")  # CME style; OCC style also supported
+
+chain = kbt.OptionChain.from_quotes([
+    {"symbol": "ESZ5 C6700", "expiry": 0.25, "strike": 6700.0,
+     "right": "call", "bid": 189.75, "ask": 191.0},
+    # ... more strikes/expiries ...
+])
+chain.expiries()                         # sorted unique times (years)
+chain.strikes(right="call")
+chain.lookup(0.25, 6700.0, "call")       # quote dict or None
+sub = chain.filter(right="call", min_strike=6600, max_strike=6800)
+ivs = chain.implied_vols(spot=6715.625, rate=0.04, dividend=0.04)
+surface, ivs = chain.fit_surface(spot=6715.625, rate=0.04, dividend=0.04, degree=2)
+surface.iv(6700.0, 0.25)                 # interpolated implied vol
+```
+
+`fit_vol_smile(strikes, ivs, forward=None, degree=2)` fits a least-squares
+polynomial in `log(K/F)`; `fit_vol_surface(strikes, ivs, times, forwards=None,
+degree=2)` calibrates one smile per expiry and interpolates linearly in total
+variance `iv^2 * T` (flat time extrapolation). For **futures-style European**
+options (e.g. CME equity-index options), use the Black-76 equivalence
+`bs_price(F, K, T, rate, vol, right, dividend=rate)` — i.e. `spot=forward`,
+`dividend=rate` — with `implied_volatility`/`bs_greeks` likewise.
+
 ## Legs and structures
 
 ```python

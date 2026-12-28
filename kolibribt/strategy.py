@@ -697,6 +697,7 @@ class Strategy:
         self.sizing_value: float | None = None
         self.entry_order_spec: dict[str, Any] = {"type": "market"}
         self.partial_spec: dict[str, Any] = {}
+        self.rebalance_cost_frac: float = 0.0
         self._compiled: dict[tuple, CompiledExpression] = {}
 
     @classmethod
@@ -854,6 +855,23 @@ class Strategy:
         if value <= 0:
             raise ValueError("price_multiplier must be positive")
         self.multiplier = float(value)
+        return self
+
+    def rebalance_cost(self, *, frac: float | None = None, bps: float | None = None) -> "Strategy":
+        """Per-unit turnover cost for daily multi-symbol portfolio rebalancing.
+
+        Applies to the aligned multi-symbol/portfolio path: after each day's
+        weighted returns, weights drift with relative performance and are
+        rebalanced back to the target weights; the cost is ``frac`` (or
+        ``bps / 10_000``) times one-way turnover ``0.5 * sum|w_drift - w_target|``.
+        Single-symbol runs are unaffected. Default is 0 (free rebalancing).
+        """
+        if frac is not None and bps is not None:
+            raise ValueError("provide only one of frac or bps")
+        value = float(frac) if frac is not None else (float(bps) / 10_000.0 if bps is not None else 0.0)
+        if not (math.isfinite(value) and 0.0 <= value < 1.0):
+            raise ValueError("rebalance cost must be finite and in [0, 1)")
+        self.rebalance_cost_frac = value
         return self
 
     # ---- context ----
@@ -1330,7 +1348,7 @@ class Strategy:
     ) -> list[Result] | None:
         if not combos:
             return []
-        if _rust.backend() != "rust":
+        if _rust.backend() != "rust" or self.rebalance_cost_frac != 0.0:
             return None
         if not all(self._rules.get(k) is None or isinstance(self._rules.get(k), str)
                    for k in ("long_entry", "short_entry", "long_exit", "short_exit")):
@@ -1477,6 +1495,47 @@ class Strategy:
             raise ValueError("weights must sum to a positive value")
         return {sym: float(weights.get(sym, 0.0)) / tot for sym in symbols}
 
+    @staticmethod
+    def _combine_weighted_returns(
+        raw_returns: list[np.ndarray],
+        symbols: Sequence[str],
+        weights: dict[str, float],
+        rebalance_cost_frac: float = 0.0,
+    ) -> np.ndarray:
+        """Combine aligned per-symbol daily returns into portfolio equity.
+
+        With zero cost this is the historical weighted sum + cumprod path
+        (bit-identical). With a positive ``rebalance_cost_frac`` each day is
+        rebalanced back to target weights and one-way turnover is charged on the
+        drifted weights.
+        """
+        n_syms = len(raw_returns)
+        if n_syms == 0:
+            return np.empty(0, dtype=np.float64)
+        n_days = len(raw_returns[0])
+        if rebalance_cost_frac == 0.0:
+            port_d = np.sum(np.stack([raw_returns[i] * weights[symbols[i]] for i in range(n_syms)], axis=0), axis=0)
+        else:
+            mat = np.stack(raw_returns, axis=0)
+            w = np.array([weights[sym] for sym in symbols], dtype=np.float64)
+            port_d = np.empty(n_days, dtype=np.float64)
+            frac = float(rebalance_cost_frac)
+            for t in range(n_days):
+                r = mat[:, t]
+                rp = float(np.dot(w, r))
+                denom = 1.0 + rp
+                if denom > 0.0:
+                    drift = w * (1.0 + r) / denom
+                    turnover = 0.5 * float(np.sum(np.abs(drift - w)))
+                else:
+                    turnover = 0.5 * float(np.sum(np.abs(w)))
+                cost = frac * turnover
+                port_d[t] = (1.0 + rp) * (1.0 - cost) - 1.0
+        port_eq = np.cumprod(1.0 + port_d)
+        if len(port_eq) and port_eq[0] != 0:
+            port_eq = port_eq / port_eq[0]
+        return port_eq
+
     def _slice_context_union(
         self, ctx: dict[str, Any], align: np.ndarray, u0: int, u1: int
     ) -> tuple[dict[str, Any] | None, np.ndarray | None]:
@@ -1513,10 +1572,10 @@ class Strategy:
                 eq = self._align_equity(r.day_eq, aligns[si])
                 pnls_list.append(r.pnls)
                 n_trades += int(r.n_trades)
-            rets.append(_metrics.daily_returns(eq, base=1.0) * weights[sym])
-        port_d = np.sum(np.stack(rets, axis=0), axis=0) if rets else np.empty(0, dtype=np.float64)
-        port_eq = np.cumprod(1.0 + port_d)
-        port_eq = port_eq / port_eq[0] if len(port_eq) and port_eq[0] != 0 else port_eq
+            rets.append(_metrics.daily_returns(eq, base=1.0))
+        port_eq = self._combine_weighted_returns(
+            rets, symbols, weights, self.rebalance_cost_frac,
+        )
         pnls = np.concatenate(pnls_list) if pnls_list else np.empty(0, dtype=np.float64)
         mdd = _metrics.max_drawdown(port_eq)
         mdur = _metrics.drawdown_duration(port_eq)
@@ -1561,6 +1620,7 @@ class Strategy:
         w = self._weights_map(symbols, weights)
         if (
             identity
+            and self.rebalance_cost_frac == 0.0
             and _rust.backend() == "rust"
             and all(self._rules.get(k) is None or isinstance(self._rules.get(k), str)
                     for k in ("long_entry", "short_entry", "long_exit", "short_exit"))
@@ -1629,10 +1689,10 @@ class Strategy:
         rets = []
         for si, (sym, r) in enumerate(parts):
             eq = r.day_eq if identity else self._align_equity(r.day_eq, aligns[si])
-            rets.append(_metrics.daily_returns(eq, base=1.0) * w[sym])
-        port_d = np.sum(np.stack(rets, axis=0), axis=0)
-        port_eq = np.cumprod(1.0 + port_d)
-        port_eq = port_eq / port_eq[0] if port_eq[0] != 0 else port_eq
+            rets.append(_metrics.daily_returns(eq, base=1.0))
+        port_eq = self._combine_weighted_returns(
+            rets, symbols, w, self.rebalance_cost_frac,
+        )
         pnls = np.concatenate([r.pnls for _, r in parts]) if parts else np.empty(0)
         ta: dict[str, np.ndarray] | None = None
         if record_trades and all(r.trade_arrays is not None for _, r in parts):

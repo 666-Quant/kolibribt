@@ -19,6 +19,7 @@ nav:
   - Rust core: rust-core.md
   - Strategy Rust migration: rust-strategy-migration.md
   - API overview: api.md
+  - Real-data validation: real_data_validation.md
   - Limitations: limitations.md
   - Benchmarks: benchmarks.md
   - Publishing: publishing.md

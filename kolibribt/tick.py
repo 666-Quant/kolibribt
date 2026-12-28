@@ -47,6 +47,7 @@ __all__ = [
     "order_flow_imbalance",
     "trade_flow_imbalance",
     "trade_delta",
+    "infer_trade_side",
     "spread_ticks",
     "depth_vwap",
     "l2_features",
@@ -131,6 +132,60 @@ def trade_delta(trade_size: Any, trade_side: Any) -> np.ndarray:
     side = _as_1d(trade_side, "trade_side")
     _same_len(sz, side)
     return _rust.tick_trade_delta(sz, side)
+
+
+def infer_trade_side(
+    price: Any,
+    bid: Any,
+    ask: Any,
+    *,
+    default_side: float = 1.0,
+) -> np.ndarray:
+    """Infer buyer/seller-initiated trade side with the Lee-Ready rule.
+
+    Applies the quote rule first: a trade at or above the ask is buyer-initiated
+    (``+1``), at or below the bid is seller-initiated (``-1``). Trades inside the
+    spread (or with missing/invalid quotes) fall back to the tick rule: compare
+    the price with the previous trade price (uptick ``+1``, downtick ``-1``,
+    zero-tick repeats the previous inferred side, defaulting to ``default_side``
+    on the first event). Returns an array of ``+1.0``/``-1.0`` floats.
+    """
+    px = _as_1d(price, "price")
+    b = _as_1d(bid, "bid")
+    a = _as_1d(ask, "ask")
+    _same_len(px, b, a)
+    if default_side not in (-1.0, 1.0):
+        raise ValueError("default_side must be +1 or -1")
+    n = len(px)
+    out = np.empty(n, dtype=np.float64)
+    last_side = float(default_side)
+    prev_px: float | None = None
+    for i in range(n):
+        p = float(px[i])
+        bi = float(b[i])
+        ai = float(a[i])
+        if p <= 0.0 or not math.isfinite(p):
+            raise ValueError(f"price at index {i} must be finite and positive")
+        has_quote = (
+            math.isfinite(bi) and math.isfinite(ai) and bi > 0.0 and ai >= bi
+        )
+        side = None
+        if has_quote:
+            if p >= ai:
+                side = 1.0
+            elif p <= bi:
+                side = -1.0
+        if side is None:
+            if prev_px is not None and p > prev_px:
+                side = 1.0
+            elif prev_px is not None and p < prev_px:
+                side = -1.0
+            else:
+                side = last_side
+        out[i] = side
+        last_side = side
+        prev_px = p
+    return out
 
 
 def spread_ticks(bid: Any, ask: Any, tick_size: float = 0.25) -> np.ndarray:

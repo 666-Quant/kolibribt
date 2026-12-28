@@ -1,0 +1,110 @@
+{
+  "l2": {
+    "expected": {
+      "features_all_finite": true,
+      "final_equity": 0.937375,
+      "first_ask": 6715.0,
+      "first_bid": 6714.75,
+      "first_ts": 1758499200009394000,
+      "last_ask": 6718.0,
+      "last_bid": 6717.75,
+      "last_ts": 1758499799788312000,
+      "max_drawdown_pct": 6.2625,
+      "max_top_spread": 0.75,
+      "snapshots": 10295,
+      "trades": 145
+    },
+    "expected_bars_context": {
+      "n_bars": 262
+    },
+    "source": {
+      "bars_sha256": "f2232e6ff73801a106ffcaf6552faf6e278706c559966464f870366be5080582",
+      "depth_bytes": 5698792,
+      "depth_file": "esz5_cme_l2.depth",
+      "depth_records": 237447,
+      "depth_sha256": "2bc7bc658b6c253f213f1c986b2f4eb2204905b5b122d1c09c60a0eeef7c9f0d",
+      "price_multiplier": 0.01,
+      "raw_url": "https://hist.databento.com/v0/dataset/sample/download/glbx.mdp3/mbp-10?sample_type=futures",
+      "venue": "CME Globex ESZ5 (E-mini S&P 500 Dec 2025)"
+    }
+  },
+  "options": {
+    "expected": {
+      "chain_iv_max": 0.15019710422872176,
+      "chain_iv_min": 0.13125480225894826,
+      "chain_len": 4,
+      "contracts": {
+        "ESZ5 C6700": {
+          "ask": 191.0,
+          "bid": 189.75,
+          "delta": 0.5221189063860374,
+          "gamma": 0.0008520123752833145,
+          "implied_vol": 0.13986910909945027,
+          "mid": 190.375,
+          "model_price": 190.375,
+          "time_to_expiry": 0.24258290848805217,
+          "ts_ns": 1758499265607097445,
+          "underlying": 6715.625,
+          "vega": 1303.7694025807277
+        },
+        "ESZ5 C6800": {
+          "ask": 134.5,
+          "bid": 133.5,
+          "delta": 0.43190827528137454,
+          "gamma": 0.0008983560476509939,
+          "implied_vol": 0.13125480225894826,
+          "mid": 134.0,
+          "model_price": 134.00000000000045,
+          "time_to_expiry": 0.24258290848805217,
+          "ts_ns": 1758499265607097445,
+          "underlying": 6715.625,
+          "vega": 1290.020972665595
+        },
+        "ESZ5 P6600": {
+          "ask": 143.0,
+          "bid": 142.25,
+          "delta": -0.38911063902364235,
+          "gamma": 0.0007664453945465437,
+          "implied_vol": 0.15019710422872176,
+          "mid": 142.625,
+          "model_price": 142.6250000000009,
+          "time_to_expiry": 0.24258290848805217,
+          "ts_ns": 1758499265607097445,
+          "underlying": 6715.625,
+          "vega": 1259.4352709834777
+        },
+        "ESZ5 P6700": {
+          "ask": 175.5,
+          "bid": 174.75,
+          "delta": -0.4682243765792656,
+          "gamma": 0.0008509664797576163,
+          "implied_vol": 0.1400410098169848,
+          "mid": 175.125,
+          "model_price": 175.12500000000045,
+          "time_to_expiry": 0.24258290848805217,
+          "ts_ns": 1758499265607097445,
+          "underlying": 6715.625,
+          "vega": 1303.7693289855283
+        }
+      },
+      "smile_iv_at_atm": 0.1399550594582175,
+      "surface_iv_at_ref": 0.13849570950927564,
+      "surface_times": [
+        0.24258290848805217
+      ]
+    },
+    "source": {
+      "contracts": 4,
+      "expiry_assumption": "2025-12-19T14:30:00Z CME third-Friday ES settlement",
+      "options_file": "options.json",
+      "options_sha256": "6c5e15724f6bc80c0302b601c1a96e940dc36082f4f1ecfe4d635fe620ece336",
+      "pricing": "Black-76 as Black-Scholes(S=F, dividend=rate)",
+      "quote_rows": 194,
+      "rate": 0.04,
+      "raw_url": "https://hist.databento.com/v0/dataset/sample/download/glbx.mdp3/mbp-1?sample_type=options",
+      "venue": "CME Globex ESZ5 options (European futures-style)"
+    }
+  },
+  "source_file": "real CME Globex ESZ5 validation",
+  "source_format": "cme_globex_real_data"
+}

@@ -19,7 +19,7 @@ Built to sweep **10,000 parameter sets over 4,000,000 one-second bars** with a n
 [![PyPI](https://img.shields.io/pypi/v/kolibribt?style=flat-square&color=4fb3a5)](https://pypi.org/project/kolibribt/)
 [![License](https://img.shields.io/badge/License-MIT-4fb3a5?style=flat-square)](LICENSE)
 
-**Current version:** 0.15.0 — the Rust core is the only execution backend. The legacy numba JIT backend and dependency were removed; the pure-Python reference simulator remains for parity tests.
+**Current version:** 0.16.0 — the Rust core is the only execution backend. The legacy numba JIT backend and dependency were removed; the pure-Python reference simulator remains for parity tests.
 
 </div>
 
@@ -73,10 +73,10 @@ The native Rust core runs the same semantics across bar, tick/L2 and options eng
 | **Execution core** | <ul><li>Single Rust C ABI core for bars, tick/L2 orderflow and options</li><li>No numba or Python JIT fallback</li></ul> |
 | **Bar engine** | <ul><li>Event-sparse Nautilus-like TP/SL simulation</li><li>Advanced kernel with trailing stop, breakeven, time exit, partial take-profit, limit/stop entries and sizing modes</li></ul> |
 | **Orderflow** | <ul><li>Tick, quote and L2 depth features (microprice, OBI, OFI, trade imbalance, depth VWAP)</li><li>Depth-sweep simulation with latency, slippage and per-contract fees</li></ul> |
-| **Options** | <ul><li>Black-Scholes price, greeks and bracketed Newton implied volatility</li><li>Multi-leg structures and cash-settled options backtester</li></ul> |
+| **Options** | <ul><li>Black-Scholes price, greeks and bracketed Newton implied volatility</li><li>CME/OCC symbol parsing, `OptionChain`, polynomial smile + multi-expiry total-variance vol surface (Black-76 via `dividend=rate`)</li><li>Multi-leg structures and cash-settled options backtester</li></ul> |
 | **Strategy API** | <ul><li>Fluent Strategy builder, Result, SweepResult and WalkForwardResult</li><li>Parallel sweep, random sweep, walk-forward and multi-symbol portfolios</li></ul> |
 | **Validation** | <ul><li>Monte Carlo, Expected Max Sharpe, Deflated Sharpe and PBO/CSCV</li><li>Rust-backed metrics and technical indicator libraries</li></ul> |
-| **Data and IO** | <ul><li>Rust CSV, Parquet, Feather, native Sierra `.scid` bar and `.depth` L2 snapshot readers</li><li>CME-style trading-day inference from timestamps</li></ul> |
+| **Data and IO** | <ul><li>Rust CSV, Parquet, Feather, native Sierra `.scid` bar + raw tick-event and `.depth` L2 snapshot readers</li><li>CME-style trading-day inference from timestamps + US market holiday helpers</li></ul> |
 | **Reporting** | <ul><li>Dependency-free HTML tearsheet with inline SVG</li><li>Optional matplotlib plots and parquet export</li></ul> |
 | **Tooling** | <ul><li>Standalone `kolibri_rs` CLI with `bench`, `run` and `sweep`</li><li>Rust-native parallel walk-forward &amp; multi-symbol portfolio loops</li><li>GitHub Actions CI for Linux, macOS and Windows</li></ul> |
 
@@ -122,7 +122,7 @@ The native library is mandatory; if it is missing, KolibriBT raises an error ask
 
 ### PyPI status
 
-The latest release target is **0.14.0** with Linux, Windows and macOS wheels plus an sdist (PyPI trusted-publisher setup is still required for PyPI publication; see `docs/publishing.md`).
+The next release target is **0.16.0** with Linux, Windows and macOS wheels plus an sdist (PyPI trusted-publisher setup is still required for PyPI publication; see `docs/publishing.md`).
 Release publishing uses PyPI Trusted Publishing and is documented in
 [`docs/publishing.md`](docs/publishing.md).
 
@@ -556,7 +556,7 @@ python -m pytest tests -q --no-header
 cargo test --release --manifest-path rust/Cargo.toml
 ```
 
-The suite contains 84 pytest tests covering API, parity/reference checks, rules, metrics/validation, tick/L2, options, Rust tick/options parity, IO projection/parallel CSV/multi-batch Feather, report rendering, multi-symbol calendar alignment/walk-forward, randomized property tests and golden Strategy/sweep snapshots. The optional real-SCID golden test skips unless `KOLIBRIBT_REAL_SCID` points to the matching local data file. GitHub Actions (`.github/workflows/ci.yml`) runs the Rust build, Rust tests, pytest and wheel/sdist build on Linux, macOS and Windows with Python 3.10–3.13.
+The suite contains 91 pytest tests locally (93 with optional real-data env; 3 external-file tests skip without env) covering API, parity/reference checks, rules, metrics/validation, tick/L2, options/chains/vol surfaces, Rust tick/options parity, IO projection/parallel CSV/multi-batch Feather, native Sierra `.scid`/ticks/`.depth`, report rendering, multi-symbol calendar alignment/rebalancing cost/walk-forward, randomized property tests and golden Strategy/sweep snapshots. Optional real-data tests run when `KOLIBRIBT_REAL_SCID` / `KOLIBRIBT_REAL_CME_*` point to matching local files (see `docs/real_data_validation.md`). GitHub Actions (`.github/workflows/ci.yml`) runs the Rust build, Rust tests, pytest and wheel/sdist build on Linux, macOS and Windows with Python 3.10–3.13.
 
 ---
 
@@ -570,16 +570,18 @@ The suite contains 84 pytest tests covering API, parity/reference checks, rules,
 - [x] tick/quote + L2 depth orderflow features and backtesters
 - [x] Black-Scholes price/greeks/implied vol + multi-leg options backtester
 - [x] Rust CSV/Parquet/Feather IO and binary table transport
-- [x] Native Sierra `.scid` bar loader and `.depth` L2 snapshot loader (`kbt.io.load_scid` / `load_depth`)
+- [x] Native Sierra `.scid` bar + raw tick-event loader and `.depth` L2 snapshot loader (`kbt.io.load_scid` / `load_scid_ticks` / `load_depth`)
+- [x] Option chain parsing/lookup, Lee-Ready trade side, polynomial vol smile + multi-expiry surface calibration, multi-symbol rebalance cost
+- [x] Real CME Globex ESZ5 L2 + options validation (`docs/real_data_validation.md`)
 - [x] HTML tearsheet (SVG), optional matplotlib plotting
-- [x] 84 pytest tests + Rust unit tests; GitHub Actions CI, quality gate and release workflow
+- [x] 91+ pytest tests + Rust unit tests; GitHub Actions CI, quality gate and release workflow
 - [x] 0.14.0 wheel/sdist build, clean-venv wheel smoke tests, mkdocs docs site
-- [ ] PyPI 0.14.0 publication (trusted publisher setup) and GitHub Release assets
+- [ ] PyPI 0.16.0 publication (trusted publisher setup) and GitHub Release assets
 - [x] version-sync test across package, Rust crate, lockfile and changelog
-- [x] real-SCID golden harness, property/fuzz tests, clippy/fmt/coverage CI quality gate
+- [x] real-SCID + CME real-data harnesses, property/fuzz tests, clippy/fmt/coverage CI quality gate
 - [x] documented limitations/assumptions (`LIMITATIONS.md`)
-- [ ] order-book queue-position / MBO replay (roadmap)
-- [ ] American-exercise / full option-chain surface calibration (roadmap)
+- [ ] order-book queue-position / MBO replay (out of scope)
+- [ ] American-exercise / discrete dividends (out of scope)
 
 ---
 

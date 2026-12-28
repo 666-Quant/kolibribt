@@ -40,6 +40,7 @@ Create with `Strategy.create(name="strategy")` or `Strategy(name)`.
 | `fees(frac=None, per_side=None)` | fraction or USD/side | transaction costs |
 | `slippage(frac=None, ticks=None, tick_size=None)` | fraction or ticks | adverse fill slippage |
 | `size(contracts)` / `initial_cash(value)` / `price_multiplier(value)` | positive scalars | contract count, starting capital, price scaling |
+| `rebalance_cost(frac=..., bps=...)` | one of `frac`/`bps` | multi-symbol daily rebalancing cost on drifted-weight turnover (0 by default; single-symbol unaffected) |
 
 > `price_multiplier` scales bar prices; it does not change tick value, margin
 > or contract fees (use `fees(per_side=...)` for dollar fees).
@@ -168,7 +169,9 @@ than invented boundary values. `TRADING_DAYS_PER_YEAR = 252`,
 - `to_frame(data) -> dict[str, np.ndarray]` — normalizes dict/DataFrame to contiguous float64 columns; aliases timestamp names to `ts_event` (int64 ns); validates required columns and equal lengths.
 - `load_csv(path, columns=None)`, `load_parquet(path, columns=None)` — Rust streaming readers with projection pushdown and zero-copy NumPy views where possible. CSV uses a parallel chunk parser for large files.
 - `load_scid(path, timeframe="1s", start=0, limit=None, columns=None)` — native Rust Sierra `.scid` bar loader; returns OHLCV/orderflow bar frame (`ts_event`, `open/high/low/close`, `volume`, `buy_vol`, `sell_vol`, `num_trades`, `delta`, `flow`). `start`/`limit` slice raw records; malformed files fail closed.
+- `load_scid_ticks(path, start=0, limit=None, columns=None)` — native Rust raw Sierra `.scid` tick-event table (`ts_event`, raw OHLC, `num_trades`, `volume`, `bid_vol`, `ask_vol`, `delta`, `flow`); same fail-closed validation and record slicing as `load_scid`.
 - `load_depth(path, levels=10, timeframe=None, price_multiplier=1.0, start=0, limit=None)` — native Rust Sierra `.depth` replay into best-first L2 snapshot arrays `{bid_px, bid_sz, ask_px, ask_sz, timestamps}` compatible with `simulate_l2`/`l2_features`; `kbt.load_l2` also accepts `.depth` files directly.
+- `kbt.us_market_holidays(year)`, `kbt.is_us_market_holiday(day)`, `kbt.is_us_trading_day(day)` — rule-based full US market holiday calendar helpers (product-specific CME half-days remain out of scope).
 - `_read_table(path, format=None, columns=None)` — raw typed columns before `to_frame` validation.
 - `trading_day_arrays(ts_event, tz="America/Chicago", roll_hour=17)` — `(day_ids, day_end_idx, day_labels)`; native Chicago DST/roll-hour grouping, pandas fallback for other timezones/pre-2007.
 - `day_end_from_day_ids(day_ids)` — `(day_end_idx, day_labels)`.
@@ -180,7 +183,8 @@ Features: `microprice(bid, ask, bid_size, ask_size)`,
 `depth_imbalance(bid_sizes, ask_sizes)` (2-D `(n, levels)`),
 `order_flow_imbalance(bid, ask, bid_size, ask_size)`,
 `trade_flow_imbalance(trade_size, trade_side, window=100)`,
-`trade_delta(trade_size, trade_side)`, `spread_ticks(bid, ask, tick_size=0.25)`,
+`trade_delta(trade_size, trade_side)`,
+`infer_trade_side(price, bid, ask, *, default_side=1.0)` (Lee-Ready), `spread_ticks(bid, ask, tick_size=0.25)`,
 `depth_vwap(bid_px, bid_sz, ask_px, ask_sz, *, side="buy", contracts=1.0)`,
 `l2_features(bid_px, bid_sz, ask_px, ask_sz, *, tick_size=0.25, trade_size=None, trade_side=None, window=100)`
 returning `mid`, `microprice`, `microprice_dev`, `spread`, `spread_ticks`,
@@ -202,6 +206,14 @@ vol, right="call", dividend=0.0)`, `bs_greeks(...) -> {delta, gamma, vega,
 theta, rho}`, `implied_volatility(price, spot, strike, t, rate, right="call",
 dividend=0.0)` (NaN when no no-arbitrage solution). `expiry_payoff(legs, spot,
 premiums=None)` (alias `option_payoff`) returns expiry intrinsic or net PnL.
+
+Chains and volatility surfaces: `parse_option_symbol(symbol)` (CME/OCC),
+`OptionChain.from_quotes(quotes)` with `expiries()`, `strikes(...)`,
+`lookup(expiry, strike, right)`, `filter(...)`, `implied_vols(spot, rate=,
+dividend=)`, `fit_surface(spot, rate=, dividend=, degree=2)`; `fit_vol_smile`
+(polynomial in log-moneyness), `VolSmile`, `fit_vol_surface` (per-expiry smiles
+with linear total-variance time interpolation), `VolSurface`. Futures-style
+Black-76 options use `bs_price(forward, ..., dividend=rate)`.
 
 `OptionLeg(right, strike, quantity=1.0, expiry_idx=None, multiplier=100.0,
 vol=None)` validates positive strike/multiplier, non-zero finite quantity and

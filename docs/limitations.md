@@ -25,10 +25,10 @@ correctly.
 ## Portfolio / multi-symbol
 
 - `run({"A": data_a, "B": data_b}, ...)` and multi-symbol `sweep`/`walk_forward`
-  combine per-symbol daily returns with configured constant weights. They do
-  **not** model shared cash, margin, position limits, rebalancing costs,
-  cross-symbol netting or financing. The equivalent of daily rebalancing to
-  target weights is implicit in the return aggregation.
+  combine per-symbol daily returns with configured constant weights. Optional
+  `Strategy.rebalance_cost(frac=.../bps=...)` charges one-way turnover cost on
+  drifted weights at the daily rebalance, but shared cash, margin, position
+  limits, cross-symbol netting and financing are still not modelled.
 - Calendars with different trading days are aligned to the ordered union of
   `day_labels`; missing symbol days contribute zero return (equity is carried
   forward). Equal calendars take the native Rust same-calendar fast path.
@@ -47,12 +47,13 @@ correctly.
   supplied depth (remaining quantity fills at the worst supplied level).
 - L2 features (microprice, OBI, depth imbalance, OFI, trade flow) follow the
   documented formulas in `kolibribt/tick.py` / Rust kernels. Trade side is an
-  input; no Lee-Ready or exchange aggressor inference is performed.
-- Native Sierra readers cover `.scid` bars (`kbt.io.load_scid`) and `.depth`
-  L2 book snapshots (`kbt.io.load_depth` / `kbt.load_l2` dispatch); raw
-  tick-event tables, MBO order-by-order replay and `price_raw` conversion
-  metadata must still be supplied by the caller (use `price_multiplier` from
-  real instrument config). Malformed/truncated files, unknown commands,
+  input; `infer_trade_side` provides Lee-Ready quote/tick-rule inference, while
+  exchange-provided aggressor flags are still not parsed.
+- Native Sierra readers cover `.scid` bars (`kbt.io.load_scid`), raw `.scid`
+  records (`kbt.io.load_scid_ticks`) and `.depth` L2 book snapshots
+  (`kbt.io.load_depth` / `kbt.load_l2` dispatch); MBO order-by-order replay and
+  `price_raw` conversion metadata must still be supplied by the caller (use
+  `price_multiplier` from real instrument config). Malformed/truncated files, unknown commands,
   invalid prices/timestamps and empty books fail closed; missing depth levels
   are 0.0; `start`/`limit` slice raw records (book replay starts empty at
   `start`). The real-data golden harness (`benchmarks/real_data_golden.py`)
@@ -61,9 +62,11 @@ correctly.
 ## Options
 
 - Prices/greeks/IV use European Black-Scholes with continuous dividend yield.
-  There is no American exercise/early assignment, discrete dividends, vol
-  surface/smile calibration, multi-expiry calendar engine or option-chain
-  lookup.
+  `OptionChain` + polynomial `VolSmile`/`VolSurface` calibration cover
+  point-in-time quote lookup and multi-expiry total-variance interpolation
+  (futures-style Black-76 via `spot=forward`, `dividend=rate`). There is no
+  American exercise/early assignment, discrete dividends, calendar-arbitrage
+  SVI/free-arbitrage smoothing or exchange announcement/calendar symbology.
 - Backtests use either observed premium paths or model-priced paths (constant
   or per-leg vol). Slippage is an adverse fraction of premium; spreads/stale
   quotes/auction settlement and early-exercise risk are not modelled. Expiry
@@ -78,8 +81,9 @@ correctly.
   view).
 - Trading-day grouping auto-detects `America/Chicago` CME-style roll hours with
   DST handling; other timezones and pre-2007 timestamps fall back to pandas.
-  Exchange holidays, half-days and intraday session breaks are not a full
-  exchange-calendar model.
+  `us_market_holidays`/`is_us_trading_day` cover regular full-day US market
+  holidays, but product-specific CME early closes, half-days and intraday
+  session breaks are not a full exchange-calendar model.
 - CSV parsing skips malformed/unusable columns by marking them bad, while
   pandas may raise different errors; use one loader consistently when exact
   error parity matters.

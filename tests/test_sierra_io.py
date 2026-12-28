@@ -63,11 +63,30 @@ def test_native_scid_loader_matches_python_reference(tmp_path):
     assert res.n_trades >= 0
     day_ids, day_end, labels = kio.trading_day_arrays(frame["ts_event"])
     assert len(labels) == len(day_end)
+    # raw tick-event table keeps every record and exposes signed flow fields
+    ticks = kio.load_scid_ticks(p)
+    assert len(ticks["close"]) == 3
+    assert ticks["ts_event"].dtype == np.int64
+    np.testing.assert_allclose(ticks["open"], [100.0, 100.5, 101.0])
+    np.testing.assert_allclose(ticks["high"], [101.0, 101.5, 102.0])
+    np.testing.assert_allclose(ticks["low"], [99.5, 100.0, 100.5])
+    np.testing.assert_allclose(ticks["close"], [100.5, 101.0, 101.5])
+    np.testing.assert_allclose(ticks["num_trades"], [1.0, 2.0, 3.0])
+    np.testing.assert_allclose(ticks["volume"], [10.0, 20.0, 30.0])
+    np.testing.assert_allclose(ticks["bid_vol"], [4.0, 5.0, 10.0])
+    np.testing.assert_allclose(ticks["ask_vol"], [6.0, 15.0, 20.0])
+    np.testing.assert_allclose(ticks["delta"], [2.0, 10.0, 10.0])
+    np.testing.assert_allclose(ticks["flow"], [0.2, 0.5, 10.0 / 30.0])
+    tick_slice = kio.load_scid_ticks(p, start=1, limit=1, columns=["ts_event", "delta"])
+    assert set(tick_slice) == {"ts_event", "delta"}
+    np.testing.assert_allclose(tick_slice["delta"], [10.0])
     # malformed files fail closed
     bad = tmp_path / "bad.scid"
     bad.write_bytes(b"not-a-scid")
     with pytest.raises(ValueError):
         kio.load_scid(bad)
+    with pytest.raises(ValueError):
+        kio.load_scid_ticks(bad)
 
 
 def _depth_record(ts_us, cmd, price=0.0, qty=0):

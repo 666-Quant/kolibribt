@@ -181,6 +181,97 @@ def test_simulate_options_model_priced_multileg_and_equity_mtm():
     assert tr_e["entry_idx"] == 2
 
 
+def test_parse_option_symbol_cme_and_occ():
+    c = kbt.parse_option_symbol("ESZ5 C6700")
+    assert c["style"] == "cme" and c["root"] == "ES" and c["contract"] == "Z5"
+    assert c["right"] == "call" and c["strike"] == pytest.approx(6700.0)
+    p = kbt.parse_option_symbol("mesz5 p4500.5")
+    assert p["root"] == "MES" and p["contract"] == "Z5"
+    assert p["right"] == "put" and p["strike"] == pytest.approx(4500.5)
+    occ = kbt.parse_option_symbol("ES   251219C06700000")
+    assert occ["style"] == "occ" and occ["root"] == "ES"
+    assert occ["right"] == "call" and occ["strike"] == pytest.approx(6700.0)
+    assert occ["expiry_date"] == "2025-12-19"
+    for bad in ("", "ESZ5 X6700", "not-an-option", "ESZ5 C0"):
+        with pytest.raises(ValueError):
+            kbt.parse_option_symbol(bad)
+
+
+def test_fit_vol_smile_and_surface():
+    strikes = np.array([90.0, 95.0, 100.0, 105.0, 110.0])
+    fwd = 100.0
+    x = np.log(strikes / fwd)
+    true_iv = 0.20 + 0.04 * x - 0.30 * x ** 2
+    smile = kbt.fit_vol_smile(strikes, true_iv, forward=fwd, degree=2)
+    assert isinstance(smile, kbt.VolSmile)
+    np.testing.assert_allclose(smile.iv(strikes), true_iv, rtol=1e-10, atol=1e-12)
+    assert smile.iv(100.0) == pytest.approx(0.20, abs=1e-10)
+    assert np.all(smile.iv(np.array([50.0, 200.0])) > 0.0)
+    with pytest.raises(ValueError):
+        kbt.fit_vol_smile([100.0, 100.0], [0.2, 0.2], degree=2)
+
+    # Two expiries; interpolation is linear in total variance.
+    s1 = np.array([90.0, 100.0, 110.0])
+    s2 = np.array([88.0, 100.0, 112.0])
+    t1, t2 = 0.25, 1.0
+    iv1 = np.full(3, 0.20)
+    iv2 = np.full(3, 0.30)
+    surf = kbt.fit_vol_surface(
+        np.concatenate([s1, s2]), np.concatenate([iv1, iv2]),
+        np.concatenate([np.full(3, t1), np.full(3, t2)]),
+        forwards={t1: 100.0, t2: 100.0}, degree=0,
+    )
+    assert surf.times == (t1, t2)
+    assert surf.iv(100.0, t1) == pytest.approx(0.20)
+    assert surf.iv(100.0, t2) == pytest.approx(0.30)
+    tm = 0.5
+    w = (tm - t1) / (t2 - t1)
+    exp_var = (0.20 ** 2 * t1) * (1 - w) + (0.30 ** 2 * t2) * w
+    assert surf.iv(100.0, tm) == pytest.approx(math.sqrt(exp_var / tm))
+    # Flat extrapolation outside quoted expiries.
+    assert surf.iv(100.0, 0.1) == pytest.approx(0.20)
+    assert surf.iv(100.0, 2.0) == pytest.approx(0.30)
+    assert surf.iv(100.0, tm) == pytest.approx(surf.iv(np.array([100.0]), np.array([tm]))[0])
+
+
+def test_option_chain_lookup_iv_and_surface():
+    spot, rate, div = 100.0, 0.03, 0.01
+    strikes = [90.0, 100.0, 110.0]
+    vol = 0.25
+    t = 0.5
+    quotes = []
+    for k in strikes:
+        for right in ("call", "put"):
+            price = kbt.bs_price(spot, k, t, rate, vol, right, div)
+            quotes.append({
+                "symbol": f"X {right[0].upper()}{int(k)}",
+                "expiry": t, "strike": k, "right": right,
+                "bid": price - 0.01, "ask": price + 0.01,
+            })
+    chain = kbt.OptionChain.from_quotes(quotes)
+    assert len(chain) == 6
+    assert chain.expiries() == [t]
+    assert chain.strikes(right="call") == strikes
+    q = chain.lookup(t, 100.0, "call")
+    assert q is not None and q["right"] == "call"
+    assert chain.lookup(t, 123.0, "call") is None
+    sub = chain.filter(right="put", min_strike=95.0)
+    assert len(sub) == 2 and sub.strikes() == [100.0, 110.0]
+    ivs = chain.implied_vols(spot, rate=rate, dividend=div)
+    np.testing.assert_allclose(ivs, vol, rtol=1e-4)
+    surf, ivs2 = chain.fit_surface(spot, rate=rate, dividend=div, degree=1)
+    np.testing.assert_allclose(ivs2, vol, rtol=1e-4)
+    assert surf.iv(100.0, t) == pytest.approx(vol, rel=1e-4)
+    # one-sided / missing quotes fall back cleanly
+    c2 = kbt.OptionChain([{"expiry": 0.5, "strike": 100.0, "right": "c", "bid": None, "ask": 0.0, "last": 5.0}])
+    iv = c2.implied_vols(100.0)
+    assert np.isfinite(iv[0])
+    with pytest.raises(ValueError):
+        kbt.OptionChain([])
+    with pytest.raises(ValueError):
+        kbt.OptionChain([{"expiry": -1.0, "strike": 100.0, "right": "call"}])
+
+
 def test_simulate_options_end_of_data_close():
     n = 8
     spot = np.full(n, 100.0)

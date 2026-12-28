@@ -366,6 +366,31 @@ pub unsafe extern "C" fn kbt_scid_to_table(
     }
 }
 
+/// Native Sierra `.scid` raw tick-event loader. `limit < 0` means all remaining records.
+#[no_mangle]
+pub unsafe extern "C" fn kbt_scid_ticks_to_table(
+    path: *const c_char,
+    start: usize,
+    limit: i64,
+    names: *const *const u8,
+    lens: *const usize,
+    n_names: usize,
+) -> *mut IoTable {
+    let Some(p) = cpath(path) else {
+        return std::ptr::null_mut();
+    };
+    let lim = if limit < 0 {
+        None
+    } else {
+        Some(limit as usize)
+    };
+    let wanted = wanted_from_c(names, lens, n_names);
+    match crate::io_sierra::read_scid_ticks_table(p, start, lim, wanted.as_deref()) {
+        Ok(t) => Box::into_raw(Box::new(t)),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
 /// Native Sierra `.depth` L2 snapshot loader.
 #[no_mangle]
 pub unsafe extern "C" fn kbt_depth_to_table(

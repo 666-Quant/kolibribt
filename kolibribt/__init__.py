@@ -20,8 +20,9 @@ from . import indicators
 from .rules import CompiledExpression, RuleError, compile_expression
 from ._adv import simulate_advanced
 from .strategy import Strategy, Result, SweepResult, WalkForwardResult, from_signals
-from . import metrics, validation, io, report, plotting
-from .io import load_depth, load_scid
+from . import metrics, validation, io, report, plotting, market_calendar
+from .market_calendar import is_us_market_holiday, is_us_trading_day, us_market_holidays
+from .io import load_depth, load_scid, load_scid_ticks
 from . import tick as tick
 from . import options as options
 from .tick import (
@@ -41,10 +42,17 @@ from .tick import (
     ticks_from_dataframe,
     trade_delta,
     trade_flow_imbalance,
+    infer_trade_side,
 )
 from .options import (
+    OptionChain,
     OptionLeg,
     OptionResult,
+    VolSmile,
+    VolSurface,
+    fit_vol_smile,
+    fit_vol_surface,
+    parse_option_symbol,
     bear_call_spread,
     bear_put_spread,
     bs_greeks,
@@ -67,7 +75,7 @@ from .options import (
     simulate_options,
 )
 
-__version__ = "0.15.0"
+__version__ = "0.16.0"
 __all__ = [
     "prepare_signals",
     "simulate",
@@ -100,6 +108,10 @@ __all__ = [
     "io",
     "report",
     "plotting",
+    "market_calendar",
+    "us_market_holidays",
+    "is_us_market_holiday",
+    "is_us_trading_day",
     "tick",
     "options",
     "simulate_ticks",
@@ -111,6 +123,7 @@ __all__ = [
     "order_flow_imbalance",
     "trade_flow_imbalance",
     "trade_delta",
+    "infer_trade_side",
     "spread_ticks",
     "depth_vwap",
     "ticks_from_dataframe",
@@ -118,10 +131,17 @@ __all__ = [
     "load_ticks",
     "load_l2",
     "load_scid",
+    "load_scid_ticks",
     "load_depth",
     "TickResult",
     "OptionLeg",
     "OptionResult",
+    "OptionChain",
+    "VolSmile",
+    "VolSurface",
+    "parse_option_symbol",
+    "fit_vol_smile",
+    "fit_vol_surface",
     "bs_price",
     "bs_greeks",
     "implied_volatility",

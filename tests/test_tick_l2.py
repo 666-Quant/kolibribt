@@ -251,3 +251,21 @@ def test_io_parquet_feather_rust_matches(tmp_path):
         np.testing.assert_allclose(out["close"], [100.5])
         np.testing.assert_allclose(out["feat"], [0.1])
         assert out["ts_event"].dtype == np.int64
+
+
+def test_infer_trade_side_lee_ready():
+    # quote rule at/above ask -> +1, at/below bid -> -1; midpoint/same-price
+    # falls back to tick rule and repeats the last side on zero ticks.
+    bid = np.array([100.0, 100.0, 100.0, 100.0, np.nan, 100.0])
+    ask = np.array([100.25, 100.25, 100.25, 100.25, np.nan, 100.25])
+    price = np.array([100.25, 100.0, 100.125, 100.125, 100.5, 100.0])
+    side = kbt.infer_trade_side(price, bid, ask)
+    np.testing.assert_allclose(side, [1.0, -1.0, 1.0, 1.0, 1.0, -1.0])
+    # inside-spread downtick and default side
+    side2 = kbt.infer_trade_side([100.10, 100.05], [100.0, 100.0], [100.25, 100.25], default_side=-1.0)
+    np.testing.assert_allclose(side2, [-1.0, -1.0])
+    # zero tick on first event uses default side
+    side3 = kbt.infer_trade_side([100.10, 100.10], [100.0, 100.0], [100.25, 100.25], default_side=1.0)
+    np.testing.assert_allclose(side3, [1.0, 1.0])
+    with pytest.raises(ValueError):
+        kbt.infer_trade_side([100.0], [100.0], [100.25], default_side=0.0)

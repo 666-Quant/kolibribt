@@ -20,6 +20,7 @@ __all__ = [
     "load_csv",
     "load_parquet",
     "load_scid",
+    "load_scid_ticks",
     "load_depth",
     "to_frame",
     "trading_day_arrays",
@@ -183,6 +184,32 @@ def load_scid(
     tf_ns = _parse_timeframe_ns(timeframe)
     raw = _rust.scid_to_arrays(str(Path(path)), tf_ns, int(start), limit, columns=columns)
     return to_frame(raw)
+
+
+def load_scid_ticks(
+    path: str | Path,
+    *,
+    start: int = 0,
+    limit: int | None = None,
+    columns: Iterable[str] | None = None,
+) -> dict[str, np.ndarray]:
+    """Load raw Sierra Chart `.scid` records as a tick-event table.
+
+    One row per raw record with ``ts_event`` (int64 ns), ``open``, ``high``,
+    ``low``, ``close``, ``num_trades``, ``volume``, ``bid_vol``, ``ask_vol``,
+    signed ``delta = ask_vol - bid_vol`` and ``flow = delta / max(volume, 1)``
+    when volume > 0. ``open`` falls back to ``close`` when the raw open is
+    non-positive (matching the bar loader). ``start``/``limit`` slice raw
+    records; malformed/truncated files, invalid closes and non-monotonic
+    timestamps fail closed.
+    """
+    raw = _rust.scid_ticks_to_arrays(
+        str(Path(path)), int(start), limit, columns=columns,
+    )
+    out = _normalize_columns(raw)
+    if "ts_event" not in out:
+        raise ValueError("Rust scid tick loader returned no timestamps")
+    return out
 
 
 def load_depth(

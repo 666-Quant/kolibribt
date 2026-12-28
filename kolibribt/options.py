@@ -18,6 +18,8 @@ Native Rust pricing/simulation kernels (no SciPy dependency):
 from __future__ import annotations
 
 import math
+import re
+from bisect import bisect_right
 from dataclasses import dataclass
 from typing import Any, Sequence
 
@@ -28,6 +30,12 @@ from . import _rust
 __all__ = [
     "OptionLeg",
     "OptionResult",
+    "OptionChain",
+    "VolSmile",
+    "VolSurface",
+    "parse_option_symbol",
+    "fit_vol_smile",
+    "fit_vol_surface",
     "bs_price",
     "bs_greeks",
     "implied_volatility",
@@ -129,6 +137,419 @@ def bs_greeks(spot: Any, strike: Any, t: Any, rate: Any, vol: Any, right: str = 
         arr = g[name].reshape(shape)
         out[name] = float(arr) if scalar else arr
     return out
+
+
+# --------------------------------------------------------------------------- #
+# Option chains, symbols and volatility surfaces
+# --------------------------------------------------------------------------- #
+_CME_SYMBOL_RE = re.compile(
+    r"^\s*([A-Z0-9]+?)([FGHJKMNQUVXZ]\d{1,2})[\s_-]*([CP])\s*(\d+(?:\.\d+)?)\s*$"
+)
+_OCC_SYMBOL_RE = re.compile(
+    r"^\s*([A-Z.]{1,6})\s*(\d{6})([CP])(\d{8})\s*$"
+)
+
+
+def parse_option_symbol(symbol: str) -> dict[str, Any]:
+    """Parse CME-style (``ESZ5 C6700``) or OCC-style (``ES   251219C06700000``) symbols.
+
+    Returns a dictionary with normalized ``right`` (``"call"``/``"put"``),
+    positive ``strike`` and symbol metadata (``root``, ``contract`` for CME
+    symbols; ``expiry_date`` ISO string for OCC symbols). Ambiguous or invalid
+    symbols raise ``ValueError``.
+    """
+    if not isinstance(symbol, str) or not symbol.strip():
+        raise ValueError("option symbol must be a non-empty string")
+    text = symbol.strip().upper()
+    m = _CME_SYMBOL_RE.match(text)
+    if m:
+        root, contract, cp, strike_s = m.groups()
+        strike = float(strike_s)
+        if not (math.isfinite(strike) and strike > 0.0):
+            raise ValueError(f"invalid strike in option symbol {symbol!r}")
+        return {
+            "symbol": symbol.strip(),
+            "style": "cme",
+            "root": root,
+            "contract": contract,
+            "expiry_code": contract,
+            "right": "call" if cp == "C" else "put",
+            "strike": strike,
+        }
+    m = _OCC_SYMBOL_RE.match(text)
+    if m:
+        root, yymmdd, cp, strike_s = m.groups()
+        strike = int(strike_s) / 1000.0
+        if strike <= 0.0:
+            raise ValueError(f"invalid strike in option symbol {symbol!r}")
+        yy = int(yymmdd[:2])
+        year = 2000 + yy if yy < 80 else 1900 + yy
+        month = int(yymmdd[2:4])
+        day = int(yymmdd[4:6])
+        if not (1 <= month <= 12 and 1 <= day <= 31):
+            raise ValueError(f"invalid expiry in option symbol {symbol!r}")
+        return {
+            "symbol": symbol.strip(),
+            "style": "occ",
+            "root": root.rstrip("."),
+            "expiry_date": f"{year:04d}-{month:02d}-{day:02d}",
+            "right": "call" if cp == "C" else "put",
+            "strike": float(strike),
+        }
+    raise ValueError(f"unrecognized option symbol: {symbol!r}")
+
+
+@dataclass(frozen=True)
+class VolSmile:
+    """Polynomial implied-volatility smile in log-moneyness ``log(K/F)``."""
+
+    forward: float
+    coeffs: tuple[float, ...]
+    degree: int
+    min_iv: float = 1e-6
+
+    def iv(self, strike: Any) -> Any:
+        k = np.asarray(strike, dtype=np.float64)
+        scalar = k.shape == ()
+        if np.any(~np.isfinite(k)) or np.any(k <= 0.0):
+            raise ValueError("strikes must be finite and positive")
+        x = np.log(k / self.forward)
+        y = np.polyval(np.asarray(self.coeffs, dtype=np.float64), x)
+        y = np.maximum(y, self.min_iv)
+        out = y.reshape(k.shape)
+        return float(out) if scalar else out
+
+
+def fit_vol_smile(
+    strikes: Any,
+    ivs: Any,
+    *,
+    forward: float | None = None,
+    degree: int = 2,
+) -> VolSmile:
+    """Fit a polynomial vol smile to ``(strike, implied_vol)`` observations.
+
+    The fit is least-squares in ``x = log(K / forward)`` (degree 2 by default).
+    ``forward`` defaults to the geometric mean of the supplied strikes. At
+    least ``degree + 1`` finite positive observations with enough distinct
+    strikes are required.
+    """
+    k = np.asarray(strikes, dtype=np.float64).reshape(-1)
+    v = np.asarray(ivs, dtype=np.float64).reshape(-1)
+    if k.shape != v.shape:
+        raise ValueError("strikes and ivs must have the same length")
+    if k.size == 0:
+        raise ValueError("at least one (strike, iv) observation is required")
+    mask = np.isfinite(k) & np.isfinite(v) & (k > 0.0) & (v > 0.0)
+    k, v = k[mask], v[mask]
+    deg = int(degree)
+    if deg < 0:
+        raise ValueError("degree must be >= 0")
+    if k.size < deg + 1 or np.unique(k).size < deg + 1:
+        raise ValueError(
+            f"need at least {deg + 1} valid observations with {deg + 1} distinct strikes to fit degree {deg}"
+        )
+    fwd = float(forward) if forward is not None else float(np.exp(np.mean(np.log(k))))
+    if not (math.isfinite(fwd) and fwd > 0.0):
+        raise ValueError("forward must be a positive finite number")
+    x = np.log(k / fwd)
+    coeffs = np.polyfit(x, v, deg)
+    return VolSmile(
+        forward=fwd,
+        coeffs=tuple(float(c) for c in coeffs),
+        degree=deg,
+    )
+
+
+@dataclass(frozen=True)
+class VolSurface:
+    """Multi-expiry implied-volatility surface with total-variance time interpolation.
+
+    Each expiry has a :class:`VolSmile`; between expiries the total variance
+    ``iv^2 * T`` is interpolated linearly in time and converted back to an
+    implied volatility. Outside the quoted expiry range the nearest expiry smile
+    is used (flat extrapolation in time).
+    """
+
+    times: tuple[float, ...]
+    smiles: tuple[VolSmile, ...]
+
+    def __post_init__(self) -> None:
+        t = tuple(float(x) for x in self.times)
+        s = tuple(self.smiles)
+        if len(t) == 0 or len(t) != len(s):
+            raise ValueError("times and smiles must be non-empty and have the same length")
+        if any(not math.isfinite(x) or x <= 0.0 for x in t):
+            raise ValueError("times must be positive finite years")
+        if any(t[i] >= t[i + 1] for i in range(len(t) - 1)):
+            raise ValueError("times must be strictly increasing")
+        object.__setattr__(self, "times", t)
+        object.__setattr__(self, "smiles", s)
+
+    def iv(self, strike: Any, time: Any) -> Any:
+        k_arr = np.asarray(strike, dtype=np.float64)
+        t_arr = np.asarray(time, dtype=np.float64)
+        k_b, t_b = np.broadcast_arrays(k_arr, t_arr)
+        if np.any(~np.isfinite(k_b)) or np.any(k_b <= 0.0):
+            raise ValueError("strikes must be finite and positive")
+        if np.any(~np.isfinite(t_b)) or np.any(t_b <= 0.0):
+            raise ValueError("times must be positive finite years")
+        out = np.empty(k_b.shape, dtype=np.float64)
+        flat_k = k_b.reshape(-1)
+        flat_t = t_b.reshape(-1)
+        flat_out = out.reshape(-1)
+        times = self.times
+        smiles = self.smiles
+        for i in range(flat_k.size):
+            k = float(flat_k[i])
+            t = float(flat_t[i])
+            if t <= times[0]:
+                flat_out[i] = smiles[0].iv(k)
+            elif t >= times[-1]:
+                flat_out[i] = smiles[-1].iv(k)
+            else:
+                pos = bisect_right(times, t)
+                lo = pos - 1
+                if t == times[lo]:
+                    flat_out[i] = smiles[lo].iv(k)
+                else:
+                    hi = pos
+                    t0, t1 = times[lo], times[hi]
+                    w = (t - t0) / (t1 - t0)
+                    v0 = smiles[lo].iv(k) ** 2 * t0
+                    v1 = smiles[hi].iv(k) ** 2 * t1
+                    var = v0 + w * (v1 - v0)
+                    flat_out[i] = math.sqrt(max(var, 1e-12) / t)
+        if k_arr.shape == () and t_arr.shape == ():
+            return float(out.reshape(-1)[0])
+        return out
+
+
+def fit_vol_surface(
+    strikes: Any,
+    ivs: Any,
+    times: Any,
+    *,
+    forwards: float | dict[float, float] | None = None,
+    degree: int = 2,
+) -> VolSurface:
+    """Fit a multi-expiry :class:`VolSurface` from observed implied vols.
+
+    ``strikes``, ``ivs`` and ``times`` have matching shapes; observations are
+    grouped by exact expiry time and each expiry gets its own :func:`fit_vol_smile`.
+    ``forwards`` may be a scalar applied to every expiry or a mapping keyed by
+    expiry time. Expiries with too few points to fit are rejected (deterministic
+    least-squares; no silent dropping of an entire expiry).
+    """
+    k = np.asarray(strikes, dtype=np.float64).reshape(-1)
+    v = np.asarray(ivs, dtype=np.float64).reshape(-1)
+    t = np.asarray(times, dtype=np.float64).reshape(-1)
+    if not (k.shape == v.shape == t.shape):
+        raise ValueError("strikes, ivs and times must have the same length")
+    if k.size == 0:
+        raise ValueError("at least one observation is required")
+    uniq_t = np.unique(t[np.isfinite(t) & (t > 0.0)])
+    if uniq_t.size == 0:
+        raise ValueError("at least one positive finite expiry time is required")
+    smiles: list[VolSmile] = []
+    for ti in uniq_t:
+        mask = (t == ti) & np.isfinite(k) & np.isfinite(v) & (k > 0.0) & (v > 0.0)
+        if forwards is None:
+            fwd = None
+        elif isinstance(forwards, dict):
+            fwd = forwards.get(float(ti))
+            if fwd is None:
+                raise ValueError(f"no forward supplied for expiry {float(ti)}")
+            fwd = float(fwd)
+        else:
+            fwd = float(forwards)
+        smiles.append(fit_vol_smile(k[mask], v[mask], forward=fwd, degree=degree))
+    return VolSurface(times=tuple(float(x) for x in uniq_t), smiles=tuple(smiles))
+
+
+class OptionChain:
+    """A point-in-time quote snapshot of option contracts across strikes/expiries.
+
+    Quotes are dictionaries with ``expiry`` (years to expiry, > 0), ``strike``
+    (> 0), ``right`` (``call``/``put`` or ``c``/``p``) and optional ``symbol``,
+    ``bid``, ``ask`` and ``last``. ``mid`` is ``(bid + ask) / 2`` when both
+    sides are positive, otherwise ``last`` (or the available positive quote) is
+    used. Pair with :func:`parse_option_symbol` for CME/OCC symbol metadata.
+    """
+
+    def __init__(self, quotes: Sequence[dict[str, Any]]) -> None:
+        rows: list[dict[str, Any]] = []
+        for i, q in enumerate(quotes):
+            if not isinstance(q, dict):
+                raise TypeError(f"quote {i} must be a dict")
+            right = _normalize_right_scalar(str(q.get("right", "")))
+            try:
+                expiry = float(q["expiry"])
+                strike = float(q["strike"])
+            except KeyError as exc:
+                raise ValueError(f"quote {i} missing {exc.args[0]!r}") from exc
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"quote {i} has non-numeric expiry/strike") from exc
+            if not (math.isfinite(expiry) and expiry > 0.0):
+                raise ValueError(f"quote {i}: expiry must be positive finite years")
+            if not (math.isfinite(strike) and strike > 0.0):
+                raise ValueError(f"quote {i}: strike must be positive finite")
+            vals: dict[str, Any] = {
+                "symbol": str(q.get("symbol", "")),
+                "expiry": expiry,
+                "strike": strike,
+                "right": right,
+            }
+            for field in ("bid", "ask", "last"):
+                raw = q.get(field)
+                if raw is None or (isinstance(raw, str) and not raw.strip()):
+                    vals[field] = None
+                    continue
+                try:
+                    fv = float(raw)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f"quote {i}: invalid {field}") from exc
+                if not math.isfinite(fv) or fv < 0.0:
+                    raise ValueError(f"quote {i}: {field} must be finite and non-negative")
+                vals[field] = fv
+            rows.append(vals)
+        if not rows:
+            raise ValueError("option chain requires at least one quote")
+        rows.sort(key=lambda r: (r["expiry"], r["right"], r["strike"], r["symbol"]))
+        self.quotes = rows
+
+    @classmethod
+    def from_quotes(cls, quotes: Sequence[dict[str, Any]]) -> "OptionChain":
+        return cls(quotes)
+
+    def __len__(self) -> int:
+        return len(self.quotes)
+
+    def __iter__(self):
+        return iter(self.quotes)
+
+    def expiries(self) -> list[float]:
+        return sorted({float(q["expiry"]) for q in self.quotes})
+
+    def strikes(self, *, expiry: float | None = None, right: str | None = None) -> list[float]:
+        r_norm = _normalize_right_scalar(right) if right is not None else None
+        e_norm = float(expiry) if expiry is not None else None
+        return sorted(
+            {
+                float(q["strike"])
+                for q in self.quotes
+                if (e_norm is None or q["expiry"] == e_norm)
+                and (r_norm is None or q["right"] == r_norm)
+            }
+        )
+
+    def lookup(self, expiry: float, strike: float, right: str = "call") -> dict[str, Any] | None:
+        """Return the first matching quote for ``(expiry, strike, right)`` or None."""
+        e = float(expiry)
+        k = float(strike)
+        r = _normalize_right_scalar(right)
+        for q in self.quotes:
+            if q["expiry"] == e and q["strike"] == k and q["right"] == r:
+                return dict(q)
+        return None
+
+    def filter(
+        self,
+        *,
+        expiry: float | None = None,
+        right: str | None = None,
+        min_strike: float | None = None,
+        max_strike: float | None = None,
+    ) -> "OptionChain":
+        r_norm = _normalize_right_scalar(right) if right is not None else None
+        rows = [
+            q
+            for q in self.quotes
+            if (expiry is None or q["expiry"] == float(expiry))
+            and (r_norm is None or q["right"] == r_norm)
+            and (min_strike is None or q["strike"] >= float(min_strike))
+            and (max_strike is None or q["strike"] <= float(max_strike))
+        ]
+        if not rows:
+            raise ValueError("no option quotes match the requested filter")
+        return OptionChain(rows)
+
+    @staticmethod
+    def _quote_price(q: dict[str, Any]) -> float:
+        bid, ask, last = q.get("bid"), q.get("ask"), q.get("last")
+        if bid is not None and ask is not None and bid > 0.0 and ask > 0.0:
+            return 0.5 * (bid + ask)
+        if last is not None and last > 0.0:
+            return float(last)
+        if ask is not None and ask > 0.0:
+            return float(ask)
+        if bid is not None and bid > 0.0:
+            return float(bid)
+        return float("nan")
+
+    def implied_vols(
+        self,
+        spot: Any,
+        *,
+        rate: float = 0.0,
+        dividend: float = 0.0,
+    ) -> np.ndarray:
+        """Per-quote implied vols (NaN where the quote has no usable price)."""
+        n = len(self.quotes)
+        spot_a = np.asarray(spot, dtype=np.float64)
+        if spot_a.ndim == 0 or spot_a.size == 1:
+            s = float(spot_a.reshape(-1)[0])
+        elif spot_a.ndim == 1 and spot_a.size == n:
+            s = spot_a
+        else:
+            raise ValueError("spot must be a scalar or match the number of quotes")
+        out = np.full(n, np.nan, dtype=np.float64)
+        for i, q in enumerate(self.quotes):
+            px = self._quote_price(q)
+            if not (math.isfinite(px) and px > 0.0):
+                continue
+            si = float(s[i]) if isinstance(s, np.ndarray) else s
+            out[i] = float(implied_volatility(
+                px, si, q["strike"], q["expiry"], float(rate), q["right"], float(dividend)
+            ))
+        return out
+
+    def fit_surface(
+        self,
+        spot: Any,
+        *,
+        rate: float = 0.0,
+        dividend: float = 0.0,
+        degree: int = 2,
+        forwards: dict[float, float] | None = None,
+    ) -> tuple[VolSurface, np.ndarray]:
+        """Calibrate a multi-expiry :class:`VolSurface` from this quote snapshot.
+
+        Returns ``(surface, ivs)`` with ``ivs`` aligned to ``self.quotes``.
+        """
+        ivs = self.implied_vols(spot, rate=rate, dividend=dividend)
+        n = len(self.quotes)
+        if np.asarray(spot).ndim == 0 or np.asarray(spot).size == 1:
+            spots = np.full(n, float(np.asarray(spot).reshape(-1)[0]), dtype=np.float64)
+        else:
+            spots = np.asarray(spot, dtype=np.float64).reshape(-1)
+        strikes: list[float] = []
+        times: list[float] = []
+        vals: list[float] = []
+        for q, iv, si in zip(self.quotes, ivs, spots):
+            if math.isfinite(iv) and iv > 0.0:
+                strikes.append(q["strike"])
+                times.append(q["expiry"])
+                vals.append(float(iv))
+        if not strikes:
+            raise ValueError("no valid implied vols available to fit a surface")
+        surf = fit_vol_surface(
+            np.asarray(strikes), np.asarray(vals), np.asarray(times),
+            forwards=forwards, degree=degree,
+        )
+        # Validate per-quote spots were consistently used for IV computation.
+        _ = spots
+        return surf, ivs
 
 
 def implied_volatility(

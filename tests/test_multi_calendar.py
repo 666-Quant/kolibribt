@@ -112,3 +112,37 @@ def test_multi_symbol_walk_forward_with_different_calendars():
     )
     assert len(wf2.windows) >= 2
     assert np.isfinite(wf2.combined_equity).all()
+
+
+def test_multi_symbol_rebalance_cost():
+    a = _frame([5, 6, 7, 8], seed=11)
+    b = _frame([5, 6, 7, 8], seed=12)
+    data = {"A": a, "B": b}
+    w = {"A": 0.6, "B": 0.4}
+    base = _strategy()
+    free = base.run(data, params={"thr": 1.0}, weights=w)
+    assert base.rebalance_cost_frac == 0.0
+    assert base.rebalance_cost(bps=25) is base
+    assert base.rebalance_cost_frac == pytest.approx(0.0025)
+    with pytest.raises(ValueError):
+        base.rebalance_cost(frac=0.1, bps=1)
+    with pytest.raises(ValueError):
+        base.rebalance_cost(frac=-0.1)
+    with pytest.raises(ValueError):
+        base.rebalance_cost(frac=1.0)
+    paid = base.run(data, params={"thr": 1.0}, weights=w)
+    # Rebalancing costs reduce equity whenever weights drift; zero-drift days
+    # are unchanged. The sweep must agree with run for the same params.
+    assert paid.day_eq[-1] <= free.day_eq[-1] + 1e-12
+    assert np.isfinite(paid.day_eq).all()
+    sw = base.sweep(data, {"thr": [1.0, 2.0]}, weights=w, workers=2).results
+    assert len(sw) == 2
+    for r in sw:
+        manual = base.run(data, params=r.params, weights=w)
+        np.testing.assert_allclose(r.day_eq, manual.day_eq, rtol=0, atol=1e-12)
+    # Deterministic hand-check on a single drifting return pair.
+    raw = [np.array([0.0, 0.10]), np.array([0.0, -0.10])]
+    eq = base._combine_weighted_returns(raw, ["A", "B"], {"A": 0.5, "B": 0.5}, 0.01)
+    # day 1: rp=0, drift=[0.55,0.45], turnover=0.05, cost=0.0005 -> r=-0.0005
+    np.testing.assert_allclose(eq, [1.0, 0.9995], rtol=0, atol=1e-12)
+    base.rebalance_cost(bps=0.0)
